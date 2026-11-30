@@ -133,7 +133,7 @@ class DataPubMockImport : public DataPubTestEnv
       static QMap< QString, QString > snapshot( const QString& dir )
       {
          static const QDateTime past( QDate( 2001, 2, 3 ), QTime( 4, 5, 6 ),
-                                      Qt::UTC );
+                                      QTimeZone::utc() );
          QMap< QString, QString > files;
          QDirIterator it( dir, QDir::Files, QDirIterator::Subdirectories );
 
@@ -2818,7 +2818,7 @@ class DataPubMockOrder : public DataPubMockRules
          auto stampOf = [ & ]( const QString& guid )
          {
             return QDateTime::fromSecsSinceEpoch(
-                      db.state.stamps.value( guid ), Qt::UTC )
+                      db.state.stamps.value( guid ), QTimeZone::utc() )
                    .toString( "yyyy-MM-dd hh:mm:ss" ) + " UTC";
          };
 

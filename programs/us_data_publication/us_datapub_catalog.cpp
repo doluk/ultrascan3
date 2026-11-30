@@ -1,6 +1,7 @@
 //! \file us_datapub_catalog.cpp
 #include "us_datapub_catalog.h"
 #include "us_datapub_hash.h"
+#include <QTimeZone>
 
 #include "us_settings.h"
 #include "us_time_state.h"
@@ -138,7 +139,7 @@ namespace
       if ( ! US_DataPub::utcStampSeconds( text, seconds ) )
          return QDateTime();
 
-      return QDateTime::fromSecsSinceEpoch( seconds, Qt::UTC );
+      return QDateTime::fromSecsSinceEpoch( seconds, QTimeZone::utc() );
    }
 
 }

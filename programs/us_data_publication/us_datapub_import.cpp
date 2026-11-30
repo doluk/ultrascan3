@@ -19,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QTemporaryFile>
 #include <QThread>
+#include <QTimeZone>
 
 #include "us_settings.h"
 #include "us_util.h"
@@ -1508,7 +1509,7 @@ bool US_DataPubImporter::calibrationInstant(
 
    if ( ! calibration.lastUpdated.isValid() )  return false;
 
-   seconds = QDateTime( calibration.lastUpdated, QTime( 12, 0 ), Qt::UTC )
+   seconds = QDateTime( calibration.lastUpdated, QTime( 12, 0 ), QTimeZone::utc() )
              .toSecsSinceEpoch();
    shown   = calibration.lastUpdated.toString( "yyyy-MM-dd" );
 
@@ -1560,7 +1561,7 @@ bool US_DataPubImporter::storeCalibrationDate( int calID, qint64 seconds,
    bool    named = safe.match( zone ).hasMatch();
    bool    onUtc = ( zone == "+00:00" );
    QString wall  = QLocale::c().toString(
-                      QDateTime::fromSecsSinceEpoch( seconds, Qt::UTC ),
+                      QDateTime::fromSecsSinceEpoch( seconds, QTimeZone::utc() ),
                       "yyyy-MM-dd hh:mm:ss" );
 
    auto zoneNow = [ & ]( void ) -> QString

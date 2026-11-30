@@ -2,6 +2,7 @@
 #include "us_datapub_export.h"
 #include "us_datapub_hash.h"
 #include "us_datapub_records.h"
+#include <QTimeZone>
 
 #include "us_settings.h"
 #include "us_defines.h"
@@ -2785,7 +2786,7 @@ bool US_DataPubExporter::calibrationInstant( int calID, QString& instant,
    if ( onUtc )
    {
       QDateTime when = QDateTime::fromString( text, "yyyy-MM-dd hh:mm:ss" );
-      when.setTimeSpec( Qt::UTC );
+      when.setTimeZone( QTimeZone::utc() );
 
       if ( when.isValid() )  seconds = when.toSecsSinceEpoch();
    }
@@ -2803,7 +2804,7 @@ bool US_DataPubExporter::calibrationInstant( int calID, QString& instant,
    if ( seconds < 1 )  return true;
 
    instant = QLocale::c().toString(
-                QDateTime::fromSecsSinceEpoch( seconds, Qt::UTC ),
+                QDateTime::fromSecsSinceEpoch( seconds, QTimeZone::utc() ),
                 "yyyy-MM-dd'T'hh:mm:ss'Z'" );
    return true;
 }

@@ -638,7 +638,7 @@ bool US_DataPub::utcStampSeconds( const QString& stamp, qint64& seconds )
 
    if ( ! date.isValid()  ||  ! time.isValid() )  return false;
 
-   seconds = QDateTime( date, time, Qt::UTC ).toSecsSinceEpoch() - offset;
+   seconds = QDateTime( date, time, QTimeZone::utc() ).toSecsSinceEpoch() - offset;
 
    return true;
 }
@@ -650,6 +650,6 @@ QString US_DataPub::isoUtcStamp( const QString& catalogStamp )
    if ( ! utcStampSeconds( catalogStamp, seconds ) )  return QString();
 
    return QLocale::c().toString( QDateTime::fromSecsSinceEpoch( seconds,
-                                                                Qt::UTC ),
+                                                                QTimeZone::utc() ),
                                  "yyyy-MM-dd'T'hh:mm:ss'Z'" );
 }

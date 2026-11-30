@@ -1,5 +1,6 @@
 // test/programs/us_data_publication/test_us_datapub_import.cpp
 #include <gtest/gtest.h>
+#include <QTimeZone>
 
 #include "datapub_test_env.h"
 #include "datapub_borrow_scenario.h"
@@ -3322,7 +3323,7 @@ namespace
 
          static QString stamp( qint64 when )
          {
-            return QDateTime::fromSecsSinceEpoch( when, Qt::UTC )
+            return QDateTime::fromSecsSinceEpoch( when, QTimeZone::utc() )
                    .toString( "yyyy-MM-dd hh:mm:ss" ) + " UTC";
          }
 
@@ -3476,7 +3477,7 @@ namespace
                model.attrs.insert( "sourceIndex",
                                    QString::number( row.index ) );
                model.attrs.insert( "sourceLastUpdated", QDateTime::
-                                   fromSecsSinceEpoch( row.when, Qt::UTC )
+                                   fromSecsSinceEpoch( row.when, QTimeZone::utc() )
                                    .toString( Qt::ISODate ) );
                mani.add( model );
             }
@@ -3490,7 +3491,7 @@ namespace
                noise.attrs.insert( "sourceIndex",
                                    QString::number( row.index ) );
                noise.attrs.insert( "sourceLastUpdated", QDateTime::
-                                   fromSecsSinceEpoch( row.when, Qt::UTC )
+                                   fromSecsSinceEpoch( row.when, QTimeZone::utc() )
                                    .toString( Qt::ISODate ) );
 
                if ( ! lent.value( row.guid ).isEmpty() )
@@ -3556,7 +3557,7 @@ namespace
    OrderHistory crafted_history( bool updated )
    {
       OrderHistory history;
-      QDateTime    day( QDate( 2026, 1, 1 ), QTime( 0, 0 ), Qt::UTC );
+      QDateTime    day( QDate( 2026, 1, 1 ), QTime( 0, 0 ), QTimeZone::utc() );
       auto at = [ & ]( const QString& hms )
       {
          return day.addSecs( QTime( 0, 0 ).secsTo(
@@ -3649,7 +3650,7 @@ TEST( DataPubWriteOrder, ABorrowerIsPlacedByWhatItBorrowsAlone )
    // borrow; noise file 3 filled a gap too.
    OrderHistory gaps;
    gaps.source = "disk";
-   QDateTime t0( QDate( 2026, 1, 1 ), QTime( 10, 0 ), Qt::UTC );
+   QDateTime t0( QDate( 2026, 1, 1 ), QTime( 10, 0 ), QTimeZone::utc() );
    struct G { int file; int seconds; };
    const G models[] = { { 1, 0 }, { 11, 10 }, { 12, 20 }, { 5, 30 },
                         { 13, 40 }, { 2, 50 } };
@@ -3732,7 +3733,7 @@ TEST( DataPubNoiseBefore, TheSpringForwardGapIsNoGap )
    qint64 seconds = 0;
    ASSERT_TRUE( US_DataPub::utcStampSeconds( "2024-03-31T02:30:00Z", seconds ) );
    EXPECT_EQ( seconds, QDateTime( QDate( 2024, 3, 31 ), QTime( 2, 30 ),
-                                  Qt::UTC ).toSecsSinceEpoch() );
+                                  QTimeZone::utc() ).toSecsSinceEpoch() );
    ASSERT_TRUE( US_DataPub::utcStampSeconds( "2024-03-31 04:30:00+02:00",
                                              seconds ) );
    EXPECT_EQ( US_DataPub::isoUtcStamp( "2024-03-31 04:30:00+02:00" ),

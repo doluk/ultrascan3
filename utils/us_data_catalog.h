@@ -165,7 +165,7 @@ class US_UTIL_EXTERN US_DataCatalog : public QObject
       };
 
       //! \brief A noise record
-      class Noise
+      class US_UTIL_EXTERN Noise
       {
          public:
             Noise();
@@ -191,7 +191,7 @@ class US_UTIL_EXTERN US_DataCatalog : public QObject
       };
 
       //! \brief A model fitted to one edit profile
-      class Model
+      class US_UTIL_EXTERN Model
       {
          public:
             Model();
@@ -219,7 +219,7 @@ class US_UTIL_EXTERN US_DataCatalog : public QObject
       };
 
       //! \brief One edit profile of one raw-data triple
-      class Edit
+      class US_UTIL_EXTERN Edit
       {
          public:
             Edit();
@@ -243,7 +243,7 @@ class US_UTIL_EXTERN US_DataCatalog : public QObject
       };
 
       //! \brief One raw-data triple of an experiment
-      class Raw
+      class US_UTIL_EXTERN Raw
       {
          public:
             Raw();
@@ -272,7 +272,7 @@ class US_UTIL_EXTERN US_DataCatalog : public QObject
       };
 
       //! \brief One experiment, the top of the chain
-      class Run
+      class US_UTIL_EXTERN Run
       {
          public:
             Run();
@@ -395,7 +395,7 @@ class US_UTIL_EXTERN US_DataCatalog : public QObject
           description of its own is given its model's, as noise read with
           its model is.  \ref loadRuns empties the list.
       */
-      class Orphans
+      class US_UTIL_EXTERN Orphans
       {
          public:
             QList< Raw >   raws;    //!< Triples with no experiment

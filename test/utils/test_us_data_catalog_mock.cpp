@@ -1311,7 +1311,7 @@ TEST( TestUSDataCatalogDates, DatesAreGivenInOneForm )
    EXPECT_EQ( US_DataCatalog::utcText( QVariant( QString( "2024-03-04T05:06:07" ) ) ),
               QString( "2024-03-04 05:06:07 UTC" ) );
    EXPECT_EQ( US_DataCatalog::utcText(
-                 QVariant( QDateTime( QDate( 2024, 3, 4 ), QTime( 5, 6, 7 ), Qt::UTC ) ) ),
+                 QVariant( QDateTime( QDate( 2024, 3, 4 ), QTime( 5, 6, 7 ), QTimeZone::utc() ) ) ),
               QString( "2024-03-04 05:06:07 UTC" ) );
    EXPECT_TRUE( US_DataCatalog::utcText( QVariant() ).isEmpty() );
 
