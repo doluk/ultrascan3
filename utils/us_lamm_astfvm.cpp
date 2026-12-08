@@ -918,6 +918,20 @@ int US_LammAstfvm::calculate( US_DataIO::RawData& sim_data )
       validate_bfg();
       validate_csd();
    }
+   // The solver steps through the rotor speed second by second. Without a
+   //  timestate (data that has none, or simulation parameters built from speed
+   //  steps alone) make one from the speed steps, as the 2DSA does.
+   bool have_timestate = !simparams.sim_speed_prof.isEmpty();
+   for ( const auto& ssp : simparams.sim_speed_prof )
+   {
+      have_timestate = have_timestate && !ssp.rpm_timestate.isEmpty() && !ssp.w2t_timestate.isEmpty();
+   }
+   if ( !have_timestate && US_AstfemMath::timestate_from_speedsteps( simparams, sim_data ) < 1 )
+   {
+      qDebug() << "US_LammAstfvm::calculate: no timestate and none could be made from the speed steps";
+      return 1;
+   }
+
    // construct timestate vectors
    rpm_timestate.clear();
    w2t_timestate.clear();

@@ -73,6 +73,9 @@ class HardwareDb : public QtTestBase
          {
             EXPECT_CALL( db, value( col ) ).WillOnce( Return( QVariant( columns[col] ) ) );
          }
+         // The centerpiece's channels; none are stored
+         EXPECT_CALL( db, query( args( { "get_abstractChannel_info", id } ) ) );
+         EXPECT_CALL( db, lastErrno() ).WillOnce( Return( IUS_DB2::NOROWS ) );
       }
 };
 

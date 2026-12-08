@@ -998,8 +998,8 @@ TEST_F( TestUSModelSimulation, SimulatesInThisThreadWithTheOldSolvers )
       sim.simulate( model, simparams, newData, buffer, 0 );
 
       EXPECT_EQ( dumpData( newData ), dumpData( oldData ) );
-      // The finite element path reports each component
-      EXPECT_EQ( components, sigma == 0.0 ? 4 : 0 ); // once per component and once at the end
+      // Both paths report each component; the finite element path once more at the end
+      EXPECT_EQ( components, sigma == 0.0 ? 4 : 3 );
    }
 
    // An ideal model on a finite volume mesh (as FEMatch sets for a
@@ -1026,7 +1026,7 @@ TEST_F( TestUSModelSimulation, SimulatesInThisThreadWithTheOldSolvers )
    sim.simulate( model, simparams, newData, buffer, 0 );
 
    EXPECT_EQ( dumpData( newData ), dumpData( oldData ) );
-   EXPECT_EQ( components, 0 );
+   EXPECT_EQ( components, 3 );
    EXPECT_EQ( buffer.compressibility, 9.0 ); // the buffer is read, not changed
    EXPECT_TRUE( buffer.manual );
    US_Settings::set_workBaseDir( saved );
@@ -1240,9 +1240,9 @@ TEST_F( TestUSModelSimulation, ARunOutlivesItsArgumentsAndTheRunnerWaitsForIt )
    US_Settings::set_workBaseDir( saved );
 }
 
-// A co-sedimenting model whose first component also has sigma is refused
-// before the salt data is made; deleting the solver must not free the salt
-// data pointer it never set.
+// A concentration-dependent component in a compressible buffer is refused
+// before any co-sedimenting data is made; deleting the solver must not free
+// the salt data pointer it never set.
 TEST_F( TestUSModelSimulation, RefusedCoSedimentingSolverIsDeletedSafely )
 {
    const QString saved = US_Settings::workBaseDir();
@@ -1252,8 +1252,9 @@ TEST_F( TestUSModelSimulation, RefusedCoSedimentingSolverIsDeletedSafely )
    US_DataIO::EditedData  edata = makeEdited( rng, false );
    QMap<QString, QString> adv{ { "simpoints", "50" }, { "gridtype", "Moving" }, { "bandvolume", "0.015" } };
    US_Model               model = manyComponents( 2 );
-   model.coSedSolute            = 0;
    model.components[0].sigma    = 0.01;
+   US_Buffer              buffer;
+   buffer.compressibility = 1.0e-6;
    US_SimulationParameters simparams;
    US_DataIO::RawData      grid;
    US_ModelSimulation::prepare( nullptr, edata, model, adv, false, {}, root.path() + "/none.tmst", true, simparams, grid );
@@ -1263,12 +1264,12 @@ TEST_F( TestUSModelSimulation, RefusedCoSedimentingSolverIsDeletedSafely )
    std::memset( storage, 0x5a, sizeof storage );
    US_LammAstfvm*     astfvm = new ( storage ) US_LammAstfvm( model, simparams );
    US_DataIO::RawData data   = grid;
+   astfvm->set_buffer( buffer );
    EXPECT_NE( astfvm->calculate( data ), 0 );
    astfvm->~US_LammAstfvm();
 
    // Through the shared code, in this thread
    US_DataIO::RawData data2 = grid;
-   US_Buffer          buffer;
    US_ModelSimulation sim;
    sim.simulate( model, simparams, data2, buffer, 0 );
    US_Settings::set_workBaseDir( saved );

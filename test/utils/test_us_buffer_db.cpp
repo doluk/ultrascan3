@@ -166,6 +166,14 @@ class BufferDb : public QtTestBase
          EXPECT_CALL( db, value( 5 ) ).WillOnce( Return( QVariant( "0" ) ) );
       }
 
+      // A buffer without cosedimenting components
+      void expectNoCosedComponents()
+      {
+         EXPECT_CALL( db, query( args( { "get_cosed_components", "41" } ) ) );
+         EXPECT_CALL( db, lastErrno() ).WillOnce( Return( IUS_DB2::NOROWS ) );
+         EXPECT_CALL( db, next() ).WillOnce( Return( false ) );
+      }
+
       void expectProfileRead( const QString& id, const QString& xml )
       {
          EXPECT_CALL( db, query( args( { "get_eprofile", id, "Buffer" } ) ) );
@@ -233,6 +241,7 @@ TEST_F( BufferDb, LoadMapsInfoColumnsComponentsAndProfile )
       EXPECT_CALL( db, next() ).WillOnce( Return( false ) );
       expectComponentRow( "5", "Sodium chloride" );
       expectComponentRow( "6", "Glycerol" );
+      expectNoCosedComponents();
       expectProfileRead( "41", profileXml( stored ) );
    }
    buffer.componentIDs << "stale";
@@ -269,6 +278,7 @@ TEST_F( BufferDb, LoadTakesTheManualFlagFromTheDescriptionMarker )
       EXPECT_CALL( db, query( args( { "get_buffer_components", "41" } ) ) );
       EXPECT_CALL( db, lastErrno() ).WillOnce( Return( IUS_DB2::NOROWS ) );
       EXPECT_CALL( db, next() ).WillOnce( Return( false ) );
+      expectNoCosedComponents();
       expectProfileRead( "41", profileXml( { { 280.0, 1.0 } } ) );
    }
    EXPECT_CALL( db, value( 6 ) ).Times( 0 );
@@ -323,6 +333,7 @@ TEST_F( BufferDb, LoadWithoutAStoredProfileHasNoExtinction )
       EXPECT_CALL( db, query( args( { "get_buffer_components", "41" } ) ) );
       EXPECT_CALL( db, lastErrno() ).WillOnce( Return( IUS_DB2::NOROWS ) );
       EXPECT_CALL( db, next() ).WillOnce( Return( false ) );
+      expectNoCosedComponents();
       EXPECT_CALL( db, query( args( { "get_eprofile", "41", "Buffer" } ) ) );
       EXPECT_CALL( db, lastErrno() ).WillOnce( Return( IUS_DB2::NOROWS ) );
    }
