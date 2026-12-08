@@ -177,7 +177,7 @@ TEST_F( HardwareDb, CenterpiecesMapInfoColumnsInIdOrder )
    EXPECT_EQ( QString( "guid-3" ), epon.guid );
    EXPECT_EQ( QString( "Epon 2-channel" ), epon.name );
    EXPECT_EQ( QString( "Epon" ), epon.material );
-   EXPECT_EQ( 2, epon.channels );
+   EXPECT_EQ( 2, epon.count_channels );
    EXPECT_EQ( QString( "sector" ), epon.shape );
    EXPECT_DOUBLE_EQ( 60000.0, epon.maxRPM );
    EXPECT_DOUBLE_EQ( 2.5, epon.angle );
@@ -188,7 +188,7 @@ TEST_F( HardwareDb, CenterpiecesMapInfoColumnsInIdOrder )
    const US_AbstractCenterpiece& band = centerpieces[1];
    EXPECT_EQ( 7, band.serial_number );
    EXPECT_EQ( QString( "Titanium" ), band.material );
-   EXPECT_EQ( 1, band.channels );
+   EXPECT_EQ( 1, band.count_channels );
    EXPECT_EQ( QString( "rectangular" ), band.shape );
    EXPECT_DOUBLE_EQ( 42000.0, band.maxRPM );
    EXPECT_DOUBLE_EQ( 1.5, band.width );

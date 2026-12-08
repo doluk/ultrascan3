@@ -224,6 +224,10 @@ QString make_dataset( const QString& work, US_SolveSim::DataSet& dset )
    dset.simparams          = sp;
    dset.viscosity          = kViscosity;
    dset.density            = kDensity;
+   // The scan recomputes the corrections from the solution's buffer
+   dset.solution_rec.buffer.density   = kDensity;
+   dset.solution_rec.buffer.viscosity = kViscosity;
+   dset.solution_rec.buffer.manual    = false;
    dset.compress           = 0.0;
    dset.temperature        = avtemp;
    dset.vbar20             = kVbar20;
@@ -251,6 +255,12 @@ FitRun run_fit( const US_SolveSim::DataSet& base, bool scan, double meniscus = 0
    {
       dset.run_data.meniscus  = meniscus;
       dset.simparams.meniscus = meniscus;
+   }
+   else
+   {  // The scan is the meniscus as primary fit parameter
+      dset.simparams.primaryFit         = US_SimulationParameters::MENISCUS;
+      dset.simparams.primary_range      = kMeniscusRng;
+      dset.simparams.primary_variations = kMeniscusPts;
    }
    QList<US_SolveSim::DataSet*> dsets;
    dsets << &dset;
@@ -302,7 +312,7 @@ FitRun run_fit( const US_SolveSim::DataSet& base, bool scan, double meniscus = 0
    int nss = kGridS;
    int nks = kGridK;
    int ngr = US_Math2::best_grid_reps( nss, nks );
-   proc.set_iters( kMaxIters, 0, scan ? kMeniscusPts : 0, 1.0e-12, kMeniscusRng, 0.0, ngr, scan ? 1 : 0 );
+   proc.set_iters( kMaxIters, 0, 1.0e-12, 0.0, ngr );
    proc.start_fit( kSLow, kSHigh, nss, kKLow, kKHigh, nks, ngr, 1, kNoise );
    QTimer::singleShot( kFitTimeout, &loop, &QEventLoop::quit );
    loop.exec();
