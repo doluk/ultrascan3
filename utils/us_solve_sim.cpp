@@ -21,7 +21,7 @@
 
 double zerothr = 0.020;    //!< zero threshold OD value
 double linethr = 0.050;    //!< linear threshold OD value
-double maxod = 1.50;     //!< maximum OD value
+double maxod   = 1.50;     //!< maximum OD value
 double mfactor = 3.00;     //!< peak multiplier value
 double mfactex = 1.00;     //!< peak multiplier - experiment
 double minnzsc = 0.005;    //!< minimum non-zero scale factor
@@ -34,110 +34,136 @@ US_SolveSim::US_SolveSim( QList< DataSet* >& data_sets, int thrnrank,
    dbg_level    = 0;         // Default: no debug prints
    dbg_timing   = false;     // Default: no debug timing prints
    simcache     = nullptr;   // Default: no simulation cache
+   simfloat     = US_SimCache::float_sims(); // Debug text "SimFloat=on"
+   nnlsfloat    = float_nnls();              // Debug text "SimFloatNNLS=on"
    banddthr     = false;     // Default: no bandform data_threshold
 
    // If band-forming, possibly read in threshold control values
-   if (data_sets[0]->simparams.band_forming) {
+   if ( data_sets[ 0 ]->simparams.band_forming )
+   {
       QString bfcname = US_Settings::appBaseDir() + "/etc/bandform.config";
-      QFile bfcfile(bfcname);
-      if (bfcfile.open(QIODevice::ReadOnly)) {
-         QTextStream tsi(&bfcfile);
+      QFile   bfcfile( bfcname );
+      if ( bfcfile.open( QIODevice::ReadOnly ) )
+      {
+         QTextStream tsi( &bfcfile );
          // Read in, in order: zero-thresh, linear-thresh, max-od, min-nz-scale
-         while (!tsi.atEnd()) {
-            QString fline = tsi.readLine();
-            int cmx = fline.indexOf("#") - 1;
-            double val = cmx > 0 ? fline.left(cmx).simplified().toDouble() : 0.0;
-            if (cmx <= 0)
+         while ( ! tsi.atEnd() )
+         {
+            QString fline  = tsi.readLine();
+            int     cmx    = fline.indexOf( "#" ) - 1;
+            double  val    = cmx > 0
+                             ? fline.left( cmx ).simplified().toDouble() : 0.0;
+            if ( cmx <= 0 )
                continue;
-            else if (fline.contains("zero threshold"))
-               zerothr = val;
-            else if (fline.contains("linear threshold"))
-               linethr = val;
-            else if (fline.contains("maximum OD"))
-               maxod = val;
-            else if (fline.contains("minimum non-zero"))
-               minnzsc = val;
-            else if (fline.contains("sim multiply factor"))
-               mfactor = val;
-            else if (fline.contains("exp multiply factor"))
-               mfactex = val;
+            else if ( fline.contains( "zero threshold" ) )
+               zerothr  = val;
+            else if ( fline.contains( "linear threshold" ) )
+               linethr  = val;
+            else if ( fline.contains( "maximum OD" ) )
+               maxod    = val;
+            else if ( fline.contains( "minimum non-zero" ) )
+               minnzsc  = val;
+            else if ( fline.contains( "sim multiply factor" ) )
+               mfactor  = val;
+            else if ( fline.contains( "exp multiply factor" ) )
+               mfactex  = val;
          }
          bfcfile.close();
 
-         banddthr = true;
+         banddthr    = true;
       }
 
-      if (thrnrank == 1)
-         DbgLv(1) << "CR:zthr lthr mxod mnzc mfac mfex bthr" << zerothr << linethr << maxod << minnzsc << mfactor
-                  << mfactex << banddthr;
+if(thrnrank==1) DbgLv(1) << "CR:zthr lthr mxod mnzc mfac mfex bthr"
+ << zerothr << linethr << maxod << minnzsc
+ << mfactor << mfactex << banddthr;
    }
 }
 
 // Create a Simulation object
-US_SolveSim::Simulation::Simulation() {
-   variance = 0.0;
-   xnormsq = 0.0;
-   alpha = 0.0;
+US_SolveSim::Simulation::Simulation()
+{
+   variance      = 0.0;
+   xnormsq       = 0.0;
+   alpha         = 0.0;
    maxrss        = 0;
    variances.clear();
-   ti_noise.clear();
-   ri_noise.clear();
-   solutes.clear();
-   zsolutes.clear();
-   dbg_level = 0;
-   dbg_timing = false;
-   noisflag = 0;
+   ti_noise .clear();
+   ri_noise .clear();
+   solutes  .clear();
+   zsolutes .clear();
+   dbg_level     = 0;
+   dbg_timing    = false;
+   noisflag      = 0;
    global_metrics = US_StatsEngine::GlobalMetrics();
 }
 
 // Fill an A column (from index ka on) with a simulation.  Where pb is given
 //  (OD limit substitutions in B), a point whose B value (from index bx on)
 //  is a substituted zero gets zero in A, and bx is advanced too.  The squares
-//  of the values go to norm_a and, if given, to norm_e.
-static void fill_a_column( const US_DataIO::RawData& simdat,
-                           const double*             pb,
-                           int&                      bx,
-                           QVector<double>&          nnls_a,
-                           int&                      ka,
-                           const int                 nscans,
-                           const int                 npoints,
-                           double&                   norm_a,
-                           double*                   norm_e )
+//  of the values go to norm_a and, if given, to norm_e.  The readings of a
+//  scan are doubles or (float form) floats, which convert exactly;  A and B
+//  hold doubles or (float NNLS) floats.
+template <class T, class TA>
+static void fill_a_scan( const T* sv, const TA* pb, int& bx, TA* pa, int& ka, const int npoints, double& norm_a, double* norm_e )
 {
-   double* pa = nnls_a.data();
+   // (The sums keep the order of the points:  the same bits as before)
+   if ( pb == nullptr && norm_e == nullptr )
+   { // No substitutions:  the plain copy (the hot path)
+      for ( int rr = 0; rr < npoints; rr++ )
+      {
+         const double sval = sv[rr];
+         pa[ka++]          = (TA) sval;
+         norm_a += sq( sval );
+      }
+      return;
+   }
 
-   for ( int ss = 0; ss < nscans; ss++ )
+   for ( int rr = 0; rr < npoints; rr++ )
    {
-      const double* sv = simdat.scanData.at( ss ).rvalues.constData();
-
-      // (The sums keep the order of the points:  the same bits as before)
-      if ( pb == nullptr && norm_e == nullptr )
-      { // No substitutions:  the plain copy (the hot path)
-         for ( int rr = 0; rr < npoints; rr++ )
-         {
-            const double sval = sv[rr];
-            pa[ka++]          = sval;
-            norm_a += sq( sval );
-         }
+      if ( pb != nullptr && pb[bx++] == 0.0 )
+      {
+         pa[ka++] = TA( 0 );
          continue;
       }
 
-      for ( int rr = 0; rr < npoints; rr++ )
+      const double sval = sv[rr];
+      pa[ka++]          = (TA) sval;
+      norm_a += sq( sval );
+
+      if ( norm_e != nullptr )
       {
-         if ( pb != nullptr && pb[bx++] == 0.0 )
-         {
-            pa[ka++] = 0.0;
-            continue;
-         }
+         *norm_e += sq( sval );
+      }
+   }
+}
 
-         const double sval = sv[rr];
-         pa[ka++]          = sval;
-         norm_a += sq( sval );
+template <class X> struct NoDeduce
+{
+      using type = X;
+};
 
-         if ( norm_e != nullptr )
-         {
-            *norm_e += sq( sval );
-         }
+template <class TA>
+static void fill_a_column( const US_SimCache::Sim&            sim,
+                           const typename NoDeduce<TA>::type* pb, // (TA from nnls_a)
+                           int&                               bx,
+                           QVector<TA>&                       nnls_a,
+                           int&                               ka,
+                           const int                          nscans,
+                           const int                          npoints,
+                           double&                            norm_a,
+                           double*                            norm_e )
+{
+   TA* pa = nnls_a.data();
+
+   for ( int ss = 0; ss < nscans; ss++ )
+   {
+      if ( sim.is_float() )
+      {
+         fill_a_scan( sim.fscan( ss ), pb, bx, pa, ka, npoints, norm_a, norm_e );
+      }
+      else
+      {
+         fill_a_scan( sim.dscan( ss ), pb, bx, pa, ka, npoints, norm_a, norm_e );
       }
    }
 }
@@ -145,61 +171,108 @@ static void fill_a_column( const US_DataIO::RawData& simdat,
 // Append the Tikhonov rows of one A column: ksolutes values, the alpha
 //  diagonal element at row colx.  The column length is ksolutes (the solutes
 //  count before any norm cut), as the rebuild after norm cuts assumes.
-static void append_tikhonov_rows( QVector<double>& nnls_a, int& ka, const int colx, const int ksolutes, const double alphad )
+template <class TA>
+static void append_tikhonov_rows( QVector<TA>& nnls_a, int& ka, const int colx, const int ksolutes, const double alphad )
 {
    for ( int aa = 0; aa < ksolutes; aa++ )
    {
-      nnls_a[ka++] = ( aa == colx ) ? alphad : 0.0;
+      nnls_a[ka++] = (TA) ( ( aa == colx ) ? alphad : 0.0 );
    }
 }
 
+// The A or B values as doubles (shared if they are)
+static QVector<double> as_doubles( const QVector<double>& vals )
+{
+   return vals;
+}
+
+static QVector<double> as_doubles( const QVector<float>& vals )
+{
+   QVector<double> dvals( vals.size() );
+
+   for ( int ii = 0; ii < vals.size(); ii++ )
+   {
+      dvals[ii] = vals[ii];
+   }
+
+   return dvals;
+}
+
+// Flag from debug text that the NNLS of calc_residuals is in float precision
+bool US_SolveSim::float_nnls()
+{
+   const QStringList dbgtxt = US_Settings::debug_text();
+
+   for ( const QString& dtext : dbgtxt )
+   {
+      QString name  = dtext.section( "=", 0, 0 ).trimmed();
+      QString value = dtext.section( "=", 1, 1 ).trimmed();
+
+      if ( name.compare( "SimFloatNNLS", Qt::CaseInsensitive ) == 0 )
+      {
+         return QStringList( { "on", "1", "true", "yes" } ).contains( value, Qt::CaseInsensitive );
+      }
+   }
+
+   return false;
+}
+
 // Static function to check the grid size implied by data and model
-bool US_SolveSim::checkGridSize(QList<DataSet *> &data_sets, double s_max, QString &smsg) {
+bool US_SolveSim::checkGridSize( QList< DataSet* >& data_sets,
+                                 double s_max, QString& smsg )
+{
    const long tstep_max = 600000L;  // Grid time steps maximum
-   //  (e.g., handles s=100 for rpm=60000)
-   bool too_large = false;
-   double s_show = s_max * 1.0e13;
-   smsg = QString("");
+                                    //  (e.g., handles s=100 for rpm=60000)
+   bool   too_large = false;
+   double s_show    = s_max * 1.0e13;
+   smsg             = QString( "" );
 
-   for (int dd = 0; dd < data_sets.size(); dd++) {
-      US_SimulationParameters *sparams = &data_sets[dd]->simparams;
-      QVector<US_SimulationParameters::SpeedProfile> speed_step = sparams->speed_step;
-      double meniscus = sparams->meniscus;
-      double bottom = sparams->bottom;
-      int rpm_max = sparams->speed_step[0].rotorspeed;
-      int time_max = 0;
-      int rsimpts = sparams->simpoints - 1;
+   for ( int dd = 0; dd < data_sets.size(); dd++ )
+   {
+      US_SimulationParameters* sparams
+                       = &data_sets[ dd ]->simparams;
+      QVector< US_SimulationParameters::SpeedProfile > speed_step
+                       = sparams->speed_step;
+      double meniscus  = sparams->meniscus;
+      double bottom    = sparams->bottom;
+      int    rpm_max   = sparams->speed_step[ 0 ].rotorspeed;
+      int    time_max  = 0;
+      int    rsimpts   = sparams->simpoints - 1;
 
-      for (int ss = 0; ss < speed_step.size(); ss++) {
-         int duration = qRound(speed_step[ss].duration_hours * 3600.0 + speed_step[ss].duration_minutes * 60.0);
-         time_max = qMax(time_max, duration);
-         rpm_max = qMax(rpm_max, speed_step[ss].rotorspeed);
+      for ( int ss = 0; ss < speed_step.size(); ss++ )
+      {
+         int    duration  = qRound( speed_step[ ss ].duration_hours * 3600.0
+                                  + speed_step[ ss ].duration_minutes * 60.0 );
+         time_max         = qMax( time_max, duration );
+         rpm_max          = qMax( rpm_max, speed_step[ ss ].rotorspeed );
       }
 
-      double omega_s = sq(rpm_max * M_PI / 30.0);
-      double lgbmrat = log(bottom / meniscus);
-      double somgfac = s_max * omega_s;
-      double dt = lgbmrat / (somgfac * rsimpts);
-      long tsteps = (long) (time_max / dt) + 1L;
+      double omega_s  = sq( rpm_max * M_PI / 30.0 );
+      double lgbmrat  = log( bottom / meniscus );
+      double somgfac  = s_max * omega_s;
+      double dt       = lgbmrat / ( somgfac * rsimpts );
+      long   tsteps   = (long)( time_max / dt ) + 1L;
 //if(thrnrank==1) DbgLv(1) << "CK: tsteps" << tsteps << "tstep_max" << tstep_max << "dt omg rpm"
 // << dt << omega_s << rpm_max << "bot men rat sfac spts tmax" << bottom << meniscus << lgbmrat
 // << somgfac << rsimpts << time_max;
 
-      if (tsteps > tstep_max) {
-         qDebug() << "CK: tsteps" << tsteps << "dt omg rpm" << dt << omega_s << rpm_max << "bot men rat sfac spts tmax"
-                  << bottom << meniscus << lgbmrat << somgfac << rsimpts << time_max;
-         too_large = true;
-         smsg += tr("The combination of rotor speed, the ratio of sedimentation\n"
-                    "over diffusion coefficient, and length of experiment\n"
-                    "caused the program to exceed available memory.\n"
-                    "Please sufficiently reduce any of these to bring\n"
-                    "the program into a feasible range.\n\n"
-                    "Related data and simulation parameters include:\n"
-                    "   Maximum speed = %1 RPM ;\n"
-                    "   Maximum S value = %2 x 1e-13 ;\n"
-                    "   Computed grid time steps and radius points  = %3 ;\n"
-                    "   Program-imposed grid time steps upper limit = %4 .\n").arg(rpm_max).arg(s_show).arg(tsteps).arg(
-                 tstep_max);
+      if ( tsteps > tstep_max )
+      {
+qDebug() << "CK: tsteps" << tsteps << "dt omg rpm" << dt << omega_s << rpm_max
+ << "bot men rat sfac spts tmax" << bottom << meniscus << lgbmrat
+ << somgfac << rsimpts << time_max;
+         too_large       = true;
+         smsg += tr( "The combination of rotor speed, the ratio of sedimentation\n"
+                     "over diffusion coefficient, and length of experiment\n"
+                     "caused the program to exceed available memory.\n"
+                     "Please sufficiently reduce any of these to bring\n"
+                     "the program into a feasible range.\n\n"
+                     "Related data and simulation parameters include:\n"
+                     "   Maximum speed = %1 RPM ;\n"
+                     "   Maximum S value = %2 x 1e-13 ;\n"
+                     "   Computed grid time steps and radius points  = %3 ;\n"
+                     "   Program-imposed grid time steps upper limit = %4 .\n" )
+                  .arg( rpm_max ).arg( s_show ).arg( tsteps ).arg( tstep_max );
       }
    }
 
@@ -207,141 +280,175 @@ bool US_SolveSim::checkGridSize(QList<DataSet *> &data_sets, double s_max, QStri
 }
 
 // Check the grid size implied by data and model (class method)
-bool US_SolveSim::check_grid_size(double s_max, QString &smsg) {
-   return checkGridSize(data_sets, s_max, smsg);
+bool US_SolveSim::check_grid_size( double s_max, QString& smsg )
+{
+   return checkGridSize( data_sets, s_max, smsg );
 }
 
 // Do the real work of a 2dsa/ga thread/processor:  simulation from solutes set
-void
-US_SolveSim::calc_residuals(int offset, int dataset_count, Simulation &sim_vals, bool padAB, QVector<double> *ASave,
-                            QVector<double> *BSave, QVector<double> *NSave,
-                            US_Math_BF::Band_Forming_Gradient* bfg,
-                            US_LammAstfvm::CosedData* csD ) {
-   QVector<double> sv_nnls_a;
-   QVector<double> sv_nnls_b;
-   if ( !US_Settings::debug_value("US_SIMVAL_ALPHAD").isEmpty() && sim_vals.alpha == 0.0 ) {
-      QString alpha = US_Settings::debug_value("US_SIMVAL_ALPHAD");
-      // convert to double if number
-      bool ok = false;
-      double alpha_value = alpha.toDouble(&ok);
-      if (ok) {
+//  (A, B and the NNLS in double, or in float with "SimFloatNNLS=on")
+//  The band forming gradient (bfg) and cosedimenting data (csD), if given,
+//  are passed to the ASTFVM solver.
+void US_SolveSim::calc_residuals( int offset, int dataset_count, Simulation& sim_vals,
+   bool padAB, QVector< double >* ASave, QVector< double >* BSave,
+   QVector< double >* NSave, US_Math_BF::Band_Forming_Gradient* bfg,
+   US_LammAstfvm::CosedData* csD )
+{
+   if ( nnlsfloat )
+   {
+      calc_residuals_t<float>( offset, dataset_count, sim_vals, padAB, ASave, BSave, NSave, bfg, csD );
+   }
+   else
+   {
+      calc_residuals_t<double>( offset, dataset_count, sim_vals, padAB, ASave, BSave, NSave, bfg, csD );
+   }
+}
+
+// calc_residuals with A, B and the concentrations of type T
+template <class T>
+void US_SolveSim::calc_residuals_t( int              offset,
+                                    int              dataset_count,
+                                    Simulation&      sim_vals,
+                                    bool             padAB,
+                                    QVector<double>* ASave,
+                                    QVector<double>* BSave,
+                                    QVector<double>* NSave,
+                                    US_Math_BF::Band_Forming_Gradient* bfg,
+                                    US_LammAstfvm::CosedData* csD )
+{
+   QVector< double > sv_nnls_a;
+   QVector< double > sv_nnls_b;
+   if ( !US_Settings::debug_value( "US_SIMVAL_ALPHAD" ).isEmpty() && sim_vals.alpha == 0.0 )
+   {  // Debug text may set the Tikhonov alpha
+      QString alpha       = US_Settings::debug_value( "US_SIMVAL_ALPHAD" );
+      bool    ok          = false;
+      double  alpha_value = alpha.toDouble( &ok );
+      if ( ok )
+      {
          sim_vals.alpha = alpha_value;
          qDebug() << "Value alpha" << alpha_value;
       }
    }
-   dbg_level = sim_vals.dbg_level;            // Debug level
-   dbg_timing = sim_vals.dbg_timing;           // Debug-timing flag
-   noisflag = sim_vals.noisflag;             // Noise-calculation flag
-   int nsolutes = sim_vals.solutes.size();       // Input solutes count
-   int nzsol = sim_vals.zsolutes.size();      // Input zsolutes count
-   calc_ti = ((noisflag & 1) != 0);     // Calculate-TI flag
-   calc_ri = ((noisflag & 2) != 0);     // Calculate-RI flag
-   startCalc = QDateTime::currentDateTime();  // Start calc time for timings
-   int ntotal = 0;                             // Total points count
-   int ntinois = 0;                             // TI noise value count
-   int nrinois = 0;                             // RI noise value count
+
+   dbg_level     = sim_vals.dbg_level;            // Debug level
+   dbg_timing    = sim_vals.dbg_timing;           // Debug-timing flag
+   noisflag      = sim_vals.noisflag;             // Noise-calculation flag
+   int nsolutes  = sim_vals.solutes.size();       // Input solutes count
+   int nzsol     = sim_vals.zsolutes.size();      // Input zsolutes count
+   calc_ti       = ( ( noisflag & 1 ) != 0 );     // Calculate-TI flag
+   calc_ri       = ( ( noisflag & 2 ) != 0 );     // Calculate-RI flag
+   startCalc     = QDateTime::currentDateTime();  // Start calc time for timings
+   int ntotal    = 0;                             // Total points count
+   int ntinois   = 0;                             // TI noise value count
+   int nrinois   = 0;                             // RI noise value count
    double alphad = sim_vals.alpha;                // Alpha for diagonal
-   int lim_offs = offset + dataset_count;        // Offset limit
-   d_offs = offset;                        // Initial data offset
-   bool use_zsol = (nzsol > 0);                 // Flag use ZSolutes
-   nsolutes = use_zsol ? nzsol : nsolutes;   // Count of used solutes
-   int npoints = data_sets[0]->run_data.pointCount();
-   int nscans = data_sets[0]->run_data.scanCount();
-   double norm_cut = _NORM_CUTOFF_;              // Default norm_cutoff value
+   int lim_offs  = offset + dataset_count;        // Offset limit
+   d_offs        = offset;                        // Initial data offset
+   bool use_zsol = ( nzsol > 0 );                 // Flag use ZSolutes
+   nsolutes      = use_zsol ? nzsol : nsolutes;   // Count of used solutes
+   int npoints   = data_sets[ 0 ]->run_data.pointCount();
+   int nscans    = data_sets[ 0 ]->run_data.scanCount();
+   double norm_cut  = _NORM_CUTOFF_;              // Default norm_cutoff value
 
    // If debug text modifies norm_cut factor, apply it
    QStringList dbgtxt = US_Settings::debug_text();
-   if (thrnrank < 2) DbgLv(1) << "CR: NCUTOFF dbgtxt count" << dbgtxt.count();
+if(thrnrank<2) DbgLv(1) << "CR: NCUTOFF dbgtxt count" << dbgtxt.count();
 
-   for (int ii = 0; ii < dbgtxt.count(); ii++) {  // If debug text modifies norm_cutoff, apply it
-      if (dbgtxt[ii].startsWith("normCutoff="))
-         norm_cut = QString(dbgtxt[ii]).section("=", 1, 1).toDouble();
-      if (thrnrank < 2)DbgLv(1) << "CR:   NORMCUT  ii" << ii << "dbgtii" << dbgtxt[ii] << "norm_cut" << norm_cut;
+   for ( int ii = 0; ii < dbgtxt.count(); ii++ )
+   {  // If debug text modifies norm_cutoff, apply it
+      if ( dbgtxt[ ii ].startsWith( "normCutoff=" ) )
+         norm_cut      = QString( dbgtxt[ ii ] ).section( "=", 1, 1 ).toDouble();
+if(thrnrank<2) DbgLv(1) << "CR:   NORMCUT  ii" << ii << "dbgtii" << dbgtxt[ii]
+ << "norm_cut" << norm_cut;
    }
-   if (thrnrank < 2) DbgLv(1) << "CR: NORMCUT=" << norm_cut;
+if(thrnrank<2) DbgLv(1) << "CR: NORMCUT=" << norm_cut;
 
 //   double norm_cs   = norm_cut;
 
 #if 0
-                                                                                                                           #ifdef NO_DB
+#ifdef NO_DB
 US_Settings::set_us_debug( dbg_level );
 #endif
 #endif
    //-----------------------------------------------------------
-   if (banddthr) {
-      mfactor = data_sets[0]->simparams.cp_width;
-      if (mfactor < 0.0) {
-         mfactor = 1.0;
-         zerothr = 0.0;
-         linethr = 0.0;
-         maxod = 1.0e+20;
+   if ( banddthr )
+   {
+      mfactor       = data_sets[ 0 ]->simparams.cp_width;
+      if ( mfactor < 0.0 )
+      {
+         mfactor       = 1.0;
+         zerothr       = 0.0;
+         linethr       = 0.0;
+         maxod         = 1.0e+20;
       }
-      if (thrnrank < 2)DbgLv(1) << "CR:zthr lthr mxod mfac" << zerothr << linethr << maxod << mfactor;
+if(thrnrank<2) DbgLv(1) << "CR:zthr lthr mxod mfac"
+ << zerothr << linethr << maxod << mfactor;
    }
    //----------------------------------------------------------
 
    US_DataIO::EditedData wdata;
 
-   for (int ee = offset; ee < lim_offs; ee++) {  // Count scan,point totals for all data sets
-      DataSet *dset = data_sets[ee];
-      nscans = dset->run_data.scanCount();
-      npoints = dset->run_data.pointCount();
-      ntotal += (nscans * npoints);
-      ntinois += npoints;
-      nrinois += nscans;
+   for ( int ee = offset; ee < lim_offs; ee++ )
+   {  // Count scan,point totals for all data sets
+      DataSet* dset = data_sets[ ee ];
+      nscans        = dset->run_data.scanCount();
+      npoints       = dset->run_data.pointCount();
+      ntotal       += ( nscans * npoints );
+      ntinois      += npoints;
+      nrinois      += nscans;
    }
    //----------------------------------------------------------
-   bool tikreg = (sim_vals.alpha != 0.0);
-   int narows = tikreg ? (ntotal + nsolutes) : ntotal;
+   bool tikreg   = ( sim_vals.alpha != 0.0 );
+   int  narows   = tikreg ? ( ntotal + nsolutes ) : ntotal;
 
    // Set up and clear work vectors
-   int navals = narows * nsolutes;   // Size of "A" matrix
-   DbgLv(1) << "   CR:na nb nx" << navals << narows << nsolutes << "  nt ns" << ntotal << nsolutes;
+   int  navals   = narows * nsolutes;   // Size of "A" matrix
+   QVector<T> nnls_a( navals, T( 0 ) );
+   QVector<T> nnls_b( narows, T( 0 ) );
+   QVector<T> nnls_x( nsolutes, T( 0 ) );
+   DbgLv( 1 ) << "   CR:na nb nx" << navals << narows << nsolutes << "  nt ns" << ntotal << nsolutes;
 
-   QVector<double> nnls_a(navals, 0.0);
-   QVector<double> nnls_b(narows, 0.0);
-   QVector<double> nnls_x(nsolutes, 0.0);
-   QVector<double> tinvec(ntinois, 0.0);
-   QVector<double> rinvec(nrinois, 0.0);
+   QVector< double > tinvec( ntinois,  0.0 );
+   QVector< double > rinvec( nrinois,  0.0 );
 
-   QVector<double> sv_norm(nsolutes, 0.0);
+   QVector< double > sv_norm( nsolutes, 0.0 );
 
    // Set up for a single-component model
    US_Model model;
-   model.components.resize(1);
+   model.components.resize( 1 );
 
    US_Model::SimulationComponent zcomponent; // Zeroed component to init models
-   zcomponent.s = 0.0;
-   zcomponent.D = 0.0;
-   zcomponent.mw = 0.0;
-   zcomponent.f = 0.0;
-   zcomponent.f_f0 = 0.0;
+   zcomponent.s     = 0.0;
+   zcomponent.D     = 0.0;
+   zcomponent.mw    = 0.0;
+   zcomponent.f     = 0.0;
+   zcomponent.f_f0  = 0.0;
    //-------------------------------------------------------------
-   if (banddthr) {  // If band forming, hold data within thresholds
+   if ( banddthr )
+   {  // If band forming, hold data within thresholds
       //mfactex=mfactor;
-
-      wdata = data_sets[d_offs]->run_data;
-      data_threshold(&wdata, zerothr, linethr, maxod, mfactex);
+      wdata          = data_sets[ d_offs ]->run_data;
+      data_threshold( &wdata, zerothr, linethr, maxod, mfactex );
    }
    //-------------------------------------------------------------
-   DebugTime("BEG:calcres");
+DebugTime("BEG:calcres");
    // Populate b array with experiment data concentrations
-   int kb = 0;
-   int kodl = 0;
-   double norm_b = 0.0;
+   int    kb      = 0;
+   int    kodl    = 0;
+   double norm_b  = 0.0;
 #if 0
    double s0max  = 0.0;
 #endif
    //==================================================================
-   for (int ee = offset; ee < lim_offs; ee++) {
-//      qDebug() << "SolveSim:calc_res: offset ee d_offs" << offset << ee << d_offs;
-      US_DataIO::EditedData *edata = &data_sets[ee]->run_data;
-      edata = banddthr ? &wdata : edata;
-      npoints = edata->pointCount();
-      nscans = edata->scanCount();
-      double odlim = edata->ODlimit;
+   for ( int ee = offset; ee < lim_offs; ee++ )
+   {
+      US_DataIO::EditedData* edata = &data_sets[ ee ]->run_data;
+      edata          = banddthr ? &wdata : edata;
+      npoints        = edata->pointCount();
+      nscans         = edata->scanCount();
+      double odlim   = edata->ODlimit;
 
-      double* pb = nnls_b.data();
+      T*     pb = nnls_b.data();
 
       for ( int ss = 0; ss < nscans; ss++ )
       {
@@ -352,20 +459,21 @@ US_Settings::set_us_debug( dbg_level );
             double evalue = ev[rr];
             //DbgLv(1)<<"subha_OD limit for scan "<< ss << rr << evalue << odlim;
 
-            if (evalue >= odlim) {  // Where ODlimit is exceeded, substitute 0.0 and bump count
-               evalue = 0.0;
+            if ( evalue >= odlim )
+            {  // Where ODlimit is exceeded, substitute 0.0 and bump count
+               evalue         = 0.0;
                kodl++;
-               DbgLv(1) << "subha_OD limit exceeded for scan no " << ss << rr << odlim << kodl;
+DbgLv(1)<<"subha_OD limit exceeded for scan no " << ss << rr << odlim << kodl;
             }
 #if 0
-                                                                                                                                    else if ( ss == 0 )
+            else if ( ss == 0 )
             {  // Find max of scan 0 values
                s0max          = qMax( s0max, evalue );
             }
 #endif
 
             // Store the B value in a row for a dataset
-            pb[kb++] = evalue;
+            pb[kb++] = (T) evalue;
             norm_b        += sq( evalue );
 
          }  //"rr"-based for loop
@@ -373,11 +481,11 @@ US_Settings::set_us_debug( dbg_level );
    } // "ee"-based for loop
 //DebugTime("END:clcr-NB");
 
-   norm_b = norm_b > 0.0 ? sqrt(norm_b) : 0.0;
-   DbgLv(1) << "kodl= " << kodl << "norm_b" << norm_b;
-   DbgLv(1) << "   CR:B fill kodl" << kodl;
+   norm_b         = norm_b > 0.0 ? sqrt( norm_b ) : 0.0;
+DbgLv(1)<<"kodl= " << kodl << "norm_b" << norm_b;
+DbgLv(1) << "   CR:B fill kodl" << kodl;
 #if 0
-                                                                                                                           // If needed, scale the alpha used in A-matrix appendix diagonals
+   // If needed, scale the alpha used in A-matrix appendix diagonals
    if ( tikreg )
    {
       alphad         = ( s0max == 0.0 ) ? sim_vals.alpha
@@ -385,12 +493,12 @@ US_Settings::set_us_debug( dbg_level );
    }
 #endif
 
-   if (abort) return;
+   if ( abort ) return;
 
-   QList< US_DataIO::RawData > simulations;       // All simulations, this run
+   QList<US_SimCache::Sim> simulations; // All simulations, this run
    simulations.reserve( static_cast<qsizetype>( nsolutes ) * dataset_count );
    QList<QByteArray>         simkeys; // Their cache keys (if any)
-   QList<US_DataIO::RawData> rawsims; // ... as simulated (shared
+   QList<US_SimCache::Sim>   rawsims; // ... as simulated (shared
                                       //  unless thresholded)
    dskeys.clear();                    // Renew cache data set keys
 
@@ -411,10 +519,10 @@ US_Settings::set_us_debug( dbg_level );
       std::sort( sim_vals.solutes.begin(), sim_vals.solutes.end() );
    }
 
-   int count_cut = 0;         // Count of A columns cut by norm tolerance
-   int ksolutes = nsolutes;  // Saved original number of solutes (columns)
-   QList<int> cutsols;       // List of original solute indecies for cuts
-   QList<int> usesols;       // List of original solute indecies for used
+   int count_cut  = 0;         // Count of A columns cut by norm tolerance
+   int ksolutes   = nsolutes;  // Saved original number of solutes (columns)
+   QList< int > cutsols;       // List of original solute indecies for cuts
+   QList< int > usesols;       // List of original solute indecies for used
 
    //=========================================================================
    // Build up the A matrix for one of three cases:
@@ -423,50 +531,59 @@ US_Settings::set_us_debug( dbg_level );
    //  (3) Custom:      stype=2;    custom grid
    //=========================================================================
 
-   if (stype == 0) {
-      DbgLv(1) << "stype == 0 case" << "nsolutes=" << nsolutes << "offset=" << offset << "lim_offs" << lim_offs;
+   if ( stype == 0 )
+   {
+DbgLv(1)<<"stype == 0 case" <<"nsolutes="<< nsolutes << "offset="<< offset << "lim_offs"<< lim_offs;
       //======================================================================
       // Normal case of varying f/f0 with constant vbar
       //======================================================================
-      int attr_x = 0;      // Default X is s
-      int attr_y = 1;      // Default Y is f/f0
-      int attr_z = 3;      // Default Z is vbar
-      int smask = (attr_x << 6) | (attr_y << 3) | attr_z;
-      DataSet *dset = data_sets[0];
+      int attr_x     = 0;      // Default X is s
+      int attr_y     = 1;      // Default Y is f/f0
+      int attr_z     = 3;      // Default Z is vbar
+      int smask      = ( attr_x << 6 ) | ( attr_y << 3 ) | attr_z;
+      DataSet* dset  = data_sets[ 0 ];
 
-      DbgLv(2) << "   CR:BF s20wcorr D20wcorr" << dset->s20w_correction << dset->D20w_correction << "manual"
-               << dset->solution_rec.buffer.manual << "vbar20" << dset->vbar20;
+DbgLv(2) << "   CR:BF s20wcorr D20wcorr" << dset->s20w_correction
+ << dset->D20w_correction << "manual" << dset->solution_rec.buffer.manual
+ << "vbar20" << dset->vbar20;
 
 //DebugTime("BEG:clcr-NA");
-      for (int cc = 0; cc < ksolutes; cc++) {  // Solve for each solute
-         if (abort) return;
-         int bx = 0;
-         int kacol = ka;
-         double norm_a = 0.0;
+      for ( int cc = 0; cc < ksolutes; cc++ )
+      {  // Solve for each solute
+         if ( abort ) return;
+         int bx         = 0;
+         int kacol      = ka;
+         double norm_a  = 0.0;
 #if 0
-                                                                                                                                 double norm_s  = norm_cs;
+         double norm_s  = norm_cs;
          QList< double > enorms;
 #endif
 
 //DebugTime("BEG: clcr-NA-eeloop");
-         for (int ee = offset; ee < lim_offs; ee++) {  // Solve for each data set
-            DataSet *dset = data_sets[ee];
-            US_DataIO::EditedData *edata = banddthr ? &wdata : &dset->run_data;
-            US_DataIO::RawData simdat;
-            npoints = edata->pointCount();
-            nscans = edata->scanCount();
-            zcomponent.vbar20 = dset->vbar20;
+         for ( int ee = offset; ee < lim_offs; ee++ )
+         {  // Solve for each data set
+            DataSet*               dset  = data_sets[ ee ];
+            US_DataIO::EditedData* edata = banddthr ? &wdata : &dset->run_data;
+            US_DataIO::RawData     simdat;
+            npoints     = edata->pointCount();
+            nscans      = edata->scanCount();
+            zcomponent.vbar20     = dset->vbar20;
 //            int kasub      = ka;
-            double norm_e = 0.0;
+            double norm_e  = 0.0;
 
             // Set model with standard space s and k
-            if (use_zsol) {
-               US_ZSolute::set_mcomp_values(model.components[0], sim_vals.zsolutes[cc], smask);
+            if ( use_zsol )
+            {
+               US_ZSolute::set_mcomp_values( model.components[ 0 ],
+                                             sim_vals.zsolutes[ cc ], smask );
             }
-            else {
-               model.components[0] = zcomponent;
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_x);
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_y);
+            else
+            {
+               model.components[ 0 ] = zcomponent;
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_x );
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_y );
             }
 
             // Fill in the missing component values
@@ -476,7 +593,12 @@ US_Settings::set_us_debug( dbg_level );
 // << model.components[0].mw << model.components[0].vbar20
 // << model.components[0].D << model.components[0].signal_concentration;
 
-
+            // Convert to experimental space (ASTFVM applies the buffer itself)
+            if ( dset->simparams.meshType != US_SimulationParameters::ASTFVM )
+            {
+               model.components[ 0 ].s   /= dset->s20w_correction;
+               model.components[ 0 ].D   /= dset->D20w_correction;
+            }
 //DbgLv(1) << "CR:     exp.space model s,k,w,v,d,c"
 // << model.components[0].s << model.components[0].f_f0
 // << model.components[0].mw << model.components[0].vbar20
@@ -494,21 +616,22 @@ US_Settings::set_us_debug( dbg_level );
             }
 
             // Check if timestate file exists or not
-            if (dset->simparams.tsobj == NULL || dset->simparams.sim_speed_prof.count() < 1)
+            if ( dset->simparams.tsobj == NULL  ||
+                 dset->simparams.sim_speed_prof.count() < 1 )
             {  // Simparms does not yet have a loaded timestate
-               DbgLv(0) << "solve_sim_calc_residuals_1 : TSOBJ" << dset->simparams.tsobj << "ssprof count"
-                        << dset->simparams.sim_speed_prof.count();
+DbgLv(0) << "solve_sim_calc_residuals_1 : TSOBJ" << dset->simparams.tsobj
+ << "ssprof count" << dset->simparams.sim_speed_prof.count();
                dset->simparams.tsobj = NULL;           // Insure TimeState object and
                dset->simparams.sim_speed_prof.clear(); //  speed prof are both cleared.
-               QString runID = edata->runID;
+               QString runID     = edata->runID;
 #ifdef NO_DB
-                                                                                                                                       QString tmst_fpath = ( dset->tmst_file.isEmpty() ) ?
+               QString tmst_fpath = ( dset->tmst_file.isEmpty() ) ?
                                     "../" + runID + ".time_state.tmst" :
                                     dset->tmst_file;
 #else
-               QString tmst_fpath = US_Settings::resultDir() + "/" + runID + "/" + runID + ".time_state.tmst";
+               QString tmst_fpath = US_Settings::resultDir() +"/" + runID +"/" + runID + ".time_state.tmst";
 #endif
-               QFileInfo check_file(tmst_fpath);
+               QFileInfo check_file( tmst_fpath );
 
                if ( ( check_file.exists() )  &&  ( check_file.isFile() ) )
                {  // Timestate file exists
@@ -516,37 +639,31 @@ US_Settings::set_us_debug( dbg_level );
                   bool intv_1sec  = US_AstfemMath::timestate_onesec( tmst_fpath, simdat );
 DbgLv(0) << "solve_sim_calc_residuals_1 : intv_1sec" << intv_1sec;
 
-                  if (intv_1sec) {  // Timestate is already at 1-second interval, so load it
-                     dset->simparams.simSpeedsFromTimeState(tmst_fpath);
-                     DbgLv(0) << "solve_sim_calc_residuals_1 : sim_speed_prof count"
-                              << dset->simparams.sim_speed_prof.count() << " intv_1sec" << intv_1sec;
+                  if ( intv_1sec )
+                  {  // Timestate is already at 1-second interval, so load it
+                     dset->simparams.simSpeedsFromTimeState( tmst_fpath );
+DbgLv(0) << "solve_sim_calc_residuals_1 : sim_speed_prof count" << dset->simparams.sim_speed_prof.count()
+ << " intv_1sec" << intv_1sec;
                   }
-                  DbgLv(0) << "solve_sim_calc_residuals_1 : timestate file exists" << tmst_fpath << " timestateobject="
-                           << dset->simparams.tsobj << "sspknt=" << dset->simparams.sim_speed_prof.count();
-                  DbgLv(0) << "solve_sim_calc_residuals_1 : ntimes" << dset->simparams.tsobj->time_count();
-               } else {  // Timestate file does not exist (will be created in astfem_rsa)
-                  DbgLv(0) << "solve_sim_1: timestate file does not exist" << tmst_fpath << dset->tmst_file;
+DbgLv(0) << "solve_sim_calc_residuals_1 : timestate file exists" << tmst_fpath
+ << " timestateobject=" << dset->simparams.tsobj << "sspknt=" << dset->simparams.sim_speed_prof.count();
+DbgLv(0) << "solve_sim_calc_residuals_1 : ntimes" << dset->simparams.tsobj->time_count();
+               }
+               else
+               {  // Timestate file does not exist (will be created in astfem_rsa)
+DbgLv(0) << "solve_sim_1: timestate file does not exist" << tmst_fpath << dset->tmst_file;
                }
             }
-            else {
-               DbgLv(2) << "solve_sim_1: timestate object exists  sspknt=" << dset->simparams.sim_speed_prof.count()
-                        << " timestateobject=" << dset->simparams.tsobj;
-            }
+else
+ DbgLv(2) << "solve_sim_1: timestate object exists  sspknt=" << dset->simparams.sim_speed_prof.count()
+  << " timestateobject=" << dset->simparams.tsobj;
 
-            //DebugTime("BEG: clcr-NA-astfem");
-            DbgLv(2) << "solve_sim_2: smeni sbott" << dset->simparams.meniscus << dset->simparams.bottom;
-            if (dset->simparams.meshType != US_SimulationParameters::ASTFVM){
-                // Convert to experimental space
-                model.components[0].s /= dset->s20w_correction;
-                model.components[0].D /= dset->D20w_correction;
-            }
-            DbgLv(2) << "   CR:113  rss now" << US_Memory::rss_now() << "cc" << cc;
-            QByteArray         simkey = simulate( model, dset, edata, simdat, bfg, csD );
-            US_DataIO::RawData rawsim; // As simulated, for cache
-            if ( simcache != nullptr )
-            {
-               rawsim = simdat; //  (shared unless modified)
-            }
+//DebugTime("BEG: clcr-NA-astfem");
+DbgLv( 2 ) << "solve_sim_2: smeni sbott" << dset->simparams.meniscus << dset->simparams.bottom;
+DbgLv( 2 ) << "   CR:113  rss now" << US_Memory::rss_now() << "cc" << cc;
+US_SimCache::Sim sim;
+QByteArray       simkey = simulate( model, dset, edata, sim, bfg, csD );
+US_SimCache::Sim rawsim = sim; // As simulated, for cache (shared)
 //DebugTime("END: clcr-NA-astfem");
 DbgLv( 2 ) << "   CR:114  rss now" << US_Memory::rss_now() << "cc" << cc;
 if ( abort )
@@ -555,30 +672,33 @@ if ( abort )
    return;
 }
 
-            if (banddthr) {  // If band forming, hold data within thresholds; skip if all-zero
-               if (data_threshold(&simdat, zerothr, linethr, maxod, mfactor))
-               {
-                  continue;
-               }
+if ( banddthr )
+{ // If band forming, hold data within thresholds; skip if all-zero
+   if ( threshold_sim( sim ) )
+   {
+      continue;
+   }
 
    ksols++;
 }
 
-            simulations << simdat;   // Save simulation (each dataset,solute)
+simulations << sim; // Save simulation (each dataset,solute)
 
-            if ( simcache != nullptr )
-            { // Keep key and simulation, to keep any survivor in the cache
-               simkeys << simkey;
-               rawsims << rawsim;
-            }
+if ( simcache != nullptr )
+{ // Keep key and simulation, to keep any survivor in the cache
+   simkeys << simkey;
+   rawsims << rawsim;
+}
 DbgLv(2) << "   CR:115  rss now" << US_Memory::rss_now() << "cc" << cc;
 
             // Populate the A matrix for the NNLS routine with simulation
-            DbgLv(1) << "   CR: A fill kodl" << kodl << "bndthr ksol" << banddthr << ksols << "  kacol" << kacol;
+DbgLv(1) << "   CR: A fill kodl" << kodl << "bndthr ksol" << banddthr << ksols
+ << "  kacol" << kacol;
 
-            if (kodl == 0) {  // Normal case of no ODlimit substitutions
+            if ( kodl == 0 )
+            {  // Normal case of no ODlimit substitutions
 
-               fill_a_column( simdat, nullptr, bx, nnls_a, ka, nscans, npoints, norm_a, &norm_e );
+               fill_a_column( sim, nullptr, bx, nnls_a, ka, nscans, npoints, norm_a, &norm_e );
                DbgLv( 1 ) << " T0O0:norm_of_the_vector" << norm_a << sim_vals.solutes[cc].s << sim_vals.solutes[cc].k;
                //------------------------------------------------
 
@@ -588,15 +708,18 @@ DbgLv(2) << "   CR:115  rss now" << US_Memory::rss_now() << "cc" << cc;
 //  << "nnA s...k" << nnls_a[ks] << nnls_a[ks+1]
 //  << nnls_a[ka-2] << nnls_a[ka-1]
 //  << "cc ee" << cc << ee;
-            } else {  // Special case where ODlimit substitutions are in B matrix
-               DbgLv(1) << "stype==0 but from else part";
+            }
 
-               fill_a_column( simdat, nnls_b.constData(), bx, nnls_a, ka, nscans, npoints, norm_a, &norm_e );
-               DbgLv( 1 ) << " T0O1:norm_of_the_vector" << norm_a << sim_vals.solutes[cc].s << sim_vals.solutes[cc].k;
+            else
+            {  // Special case where ODlimit substitutions are in B matrix
+DbgLv(1)<<"stype==0 but from else part";
+
+fill_a_column( sim, nnls_b.constData(), bx, nnls_a, ka, nscans, npoints, norm_a, &norm_e );
+DbgLv(1) << " T0O1:norm_of_the_vector" << norm_a << sim_vals.solutes[cc].s << sim_vals.solutes[cc].k;
             }
 
 #if 0
-                                                                                                                                    if ( dataset_count > 1 )
+            if ( dataset_count > 1 )
             {  // Global-fit:  test each dataset portion of a column
                // Compute Norm of A sub-column:  square root of sum-of-squares
                norm_e         = norm_e > 0.0 ? sqrt( norm_e ) : 0.0;
@@ -617,15 +740,15 @@ DbgLv(0) << "CR: NORM_E" << norm_e << norm_cut << "cc ee" << cc << ee;
                }
             }
 #endif
-            DbgLv(1) << "CR: NNLS A filled ee" << ee << lim_offs;
-            DbgLv(1) << "CR: NNLS  &simdat" << &simdat;
-            DbgLv(1) << "CR: NNLS  &model " << &model;
-            DbgLv(1) << "CR: NNLS  &nnls_a" << &nnls_a;
-            DbgLv(1) << "CR: NNLS  &simulations" << &simulations;
+DbgLv(1) << "CR: NNLS A filled ee" << ee << lim_offs;
+DbgLv(1) << "CR: NNLS  &simdat" << &simdat;
+DbgLv(1) << "CR: NNLS  &model " << &model;
+DbgLv(1) << "CR: NNLS  &nnls_a" << &nnls_a;
+DbgLv( 1 ) << "CR: NNLS  &simulations" << &simulations;
 //DebugTime("END:   clcr-NA-eeiter");
          }  // Each data set of constant vbar (stype=1)
 //DebugTime("END: clcr-NA-eeloop");
-         DbgLv(1) << "CR: NNLS A filled lo" << lim_offs;
+DbgLv(1) << "CR: NNLS A filled lo" << lim_offs;
          //NSave = v2;
          //----------------------------------------
          if ( tikreg )
@@ -634,9 +757,9 @@ DbgLv(0) << "CR: NORM_E" << norm_e << norm_cut << "cc ee" << cc << ee;
          }
 
          // Compute Norm of A column:  square root of sum-of-squares
-         norm_a = norm_a > 0.0 ? sqrt(norm_a) : 0.0;
+         norm_a         = norm_a > 0.0 ? sqrt( norm_a ) : 0.0;
 #if 0
-                                                                                                                                 if ( norm_s < norm_cs )
+         if ( norm_s < norm_cs )
          {
 DbgLv(0)<< " norm_s norm_a norm_b" << norm_s << norm_a << norm_b
  << "enorms" << enorms;
@@ -644,24 +767,28 @@ DbgLv(0)<< " norm_s norm_a norm_b" << norm_s << norm_a << norm_b
          }
 #endif
 
-         if (norm_a < norm_cut) {  // Norm for A column falls below cutoff:  skip column
-            ka = kacol;  // Reset to replace this column
+         if ( norm_a < norm_cut )
+         {  // Norm for A column falls below cutoff:  skip column
+            ka             = kacol;  // Reset to replace this column
             nsolutes--;              // Decrement solutes count
             count_cut++;             // Bump count of cut columns
             cutsols << cc;           // Save original index of cut solute
 //DbgLv(0)<< " norm is becoming zero -- norm_a" << norm_a
 // << "count_cut" << count_cut << "cc" << cc;
-         } else {
+         }
+         else
+         {
             usesols << cc;           // Save original index of used solute
          }
-         DbgLv(1) << " T0:NCt: norm_of_the_vector" << norm_a << "s k" << sim_vals.solutes[cc].s
-                  << sim_vals.solutes[cc].k;
+DbgLv(1)<< " T0:NCt: norm_of_the_vector" << norm_a  << "s k"
+ << sim_vals.solutes[cc].s << sim_vals.solutes[cc].k;
 
-         if (signal_wanted && ++kstep == increp) {  // If asked for and step at increment, signal progress
-            emit work_progress(increp);
+         if ( signal_wanted  &&  ++kstep == increp )
+         {  // If asked for and step at increment, signal progress
+            emit work_progress( increp );
             kstep = 0;               // Reset step count
          }
-         DbgLv(1) << "CR: NNLS A filled cc" << cc << nsolutes;
+DbgLv(1) << "CR: NNLS A filled cc" << cc << nsolutes;
       }   // Each solute of constant vbar
 //DebugTime("END:clcr-NA");
 // x  x  x  x  x  x  x  x
@@ -669,80 +796,101 @@ DbgLv(0)<< " norm_s norm_a norm_b" << norm_s << norm_a << norm_b
 // << nsolutes << ksolutes << cutsols[cutsols.size()-1];
    }   // Constant vbar
 
-   else if (stype == 1 || stype > 9) {
+   else if ( stype == 1  ||  stype > 9 )
+   {
       //======================================================================
       // Special case of varying vbar with constant f/f0  (or other)
       //======================================================================
 //DbgLv(1) << "stype == 1  ||  stype > 9 case :";
-      int attr_x = 0;      // Default X is s
-      int attr_y = 3;      // Default Y is vbar
-      int attr_z = 1;      // Default fixed is f/f0
-      int smask = (attr_x << 6) | (attr_y << 3) | attr_z;
+      int attr_x     = 0;      // Default X is s
+      int attr_y     = 3;      // Default Y is vbar
+      int attr_z     = 1;      // Default fixed is f/f0
+      int smask      = ( attr_x << 6 ) | ( attr_y << 3 ) | attr_z;
 
-      if (stype > 9) {  // Explicitly given attribute types
-         attr_x = (stype >> 6) & 7;
-         attr_y = (stype >> 3) & 7;
-         attr_z = stype & 7;
-         smask = stype;
+      if ( stype > 9 )
+      {  // Explicitly given attribute types
+          attr_x     = ( stype >> 6 ) & 7;
+          attr_y     = ( stype >> 3 ) & 7;
+          attr_z     =   stype        & 7;
+          smask      = stype;
       }
-      DbgLv(1) << "CR: attr_ x,y,z" << attr_x << attr_y << attr_z << stype << smask << "use_zsol" << use_zsol;
+DbgLv(1) << "CR: attr_ x,y,z" << attr_x << attr_y << attr_z << stype << smask
+ << "use_zsol" << use_zsol;
 
-      if (!use_zsol) {
-         zcomponent.vbar20 = data_sets[0]->vbar20;
-         set_comp_attr(zcomponent, sim_vals.solutes[0], attr_z);
+      if ( ! use_zsol )
+      {
+         zcomponent.vbar20          = data_sets[ 0 ]->vbar20;
+         set_comp_attr( zcomponent, sim_vals.solutes[ 0 ], attr_z );
       }
 
-      double vbartb = data_sets[0]->vbartb;  // In case Z is vbar
-      double scorre = data_sets[0]->s20w_correction;
-      double dcorre = data_sets[0]->D20w_correction;
+      double vbartb  = data_sets[ 0 ]->vbartb;  // In case Z is vbar
+      double scorre  = data_sets[ 0 ]->s20w_correction;
+      double dcorre  = data_sets[ 0 ]->D20w_correction;
 
-      for (int cc = 0; cc < ksolutes; cc++) {  // Solve for each solute
-         if (abort) return;
-         int bx = 0;
-         int kacol = ka;
-         double norm_a = 0.0;
-         DbgLv(1) << "CR: cc" << cc << " use_zsol" << use_zsol;
+      for ( int cc = 0; cc < ksolutes; cc++ )
+      {  // Solve for each solute
+         if ( abort ) return;
+         int bx         = 0;
+         int kacol      = ka;
+         double norm_a  = 0.0;
+DbgLv(1) << "CR: cc" << cc << " use_zsol" << use_zsol;
 
-         for (int ee = offset; ee < lim_offs; ee++) {  // Solve for each data set
-            US_Math2::SolutionData sd;
-            DataSet *dset = data_sets[ee];
-            US_DataIO::EditedData *edata = banddthr ? &wdata : &dset->run_data;
-            US_DataIO::RawData simdat;
-            nscans = edata->scanCount();
-            npoints = edata->pointCount();
-            model.components[0] = zcomponent;
+         for ( int ee = offset; ee < lim_offs; ee++ )
+         {  // Solve for each data set
+            US_Math2::SolutionData  sd;
+            DataSet*               dset  = data_sets[ ee ];
+            US_DataIO::EditedData* edata = banddthr ? &wdata : &dset->run_data;
+            US_DataIO::RawData     simdat;
+            nscans         = edata->scanCount();
+            npoints        = edata->pointCount();
+            model.components[ 0 ]  = zcomponent;
 
             // Set model with standard space s,k,v  (or other 3 attributes)
-            if (use_zsol) {
-               US_ZSolute::set_mcomp_values(model.components[0], sim_vals.zsolutes[cc], smask);
+            if ( use_zsol )
+            {
+               US_ZSolute::set_mcomp_values( model.components[ 0 ],
+                                             sim_vals.zsolutes[ cc ], smask );
 //DbgLv(1) << "CR:   cc" << cc << "model s,k,w,v,d,c"
 // << model.components[0].s << model.components[0].f_f0
 // << model.components[0].mw << model.components[0].vbar20
 // << model.components[0].D << model.components[0].signal_concentration;
-            } else {
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_x);
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_y);
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_z);
+            }
+            else
+            {
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_x );
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_y );
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_z );
             }
 
             // Fill in the missing component values
             model.update_coefficients();
 
             // Convert to experimental space
-            double avtemp = dset->temperature;
-            sd.viscosity = dset->viscosity;
-            sd.density = dset->density;
-            sd.manual = dset->manual;
-            sd.vbar20 = model.components[0].vbar20;
-            if (attr_z != 3) {  // Vbar not fixed:  temperature adjust vbar20
-               sd.vbar = US_Math2::adjust_vbar20(sd.vbar20, avtemp);
-               US_Math2::data_correction(avtemp, sd);
-            } else {  // Vbar fixed:  use already computed vbar, corrections
-               sd.vbar = vbartb;
+            double avtemp  = dset->temperature;
+            sd.viscosity   = dset->viscosity;
+            sd.density     = dset->density;
+            sd.manual      = dset->manual;
+            sd.vbar20      = model.components[ 0 ].vbar20;
+            if ( attr_z != 3 )
+            {  // Vbar not fixed:  temperature adjust vbar20
+               sd.vbar        = US_Math2::adjust_vbar20( sd.vbar20, avtemp );
+               US_Math2::data_correction( avtemp, sd );
+            }
+            else
+            {  // Vbar fixed:  use already computed vbar, corrections
+               sd.vbar        = vbartb;
                sd.s20w_correction = scorre;
                sd.D20w_correction = dcorre;
             }
 
+            if ( dset->simparams.meshType != US_SimulationParameters::ASTFVM )
+            {  // Convert to experimental space (ASTFVM applies the buffer itself)
+               model.components[ 0 ].s   /= sd.s20w_correction;
+               model.components[ 0 ].D   /= sd.D20w_correction;
+            }
 //DbgLv(1) << "CR:     exp.space model s,k,w,v,d,c"
 // << model.components[0].s << model.components[0].f_f0
 // << model.components[0].mw << model.components[0].vbar20
@@ -751,27 +899,28 @@ DbgLv(0)<< " norm_s norm_a norm_b" << norm_s << norm_a << norm_b
             // (simulate() initializes the simulation with the experiment's
             //  grid, unless it comes from the cache)
 
-            if (dbg_level > 1 && thrnrank < 2 && cc == 0) {
-               model.debug();
-               dset->simparams.debug();
+            if ( dbg_level>1 && thrnrank<2 && cc==0 )
+            {
+                model.debug(); dset->simparams.debug();
             }
-            DbgLv(1) << "CR:  simdat nsc npt" << simdat.scanCount() << simdat.pointCount();
+DbgLv(1) << "CR:  simdat nsc npt" << simdat.scanCount() << simdat.pointCount();
 
             // Calculate Astfem_RSA solution (Lamm equations)
             //
-            if (dset->simparams.tsobj == NULL ||
-                dset->simparams.sim_speed_prof.count() < 1) {  // Simparms does not yet have a loaded timestate
-               DbgLv(0) << "solve_sim_calc_residuals_2 : TSOBJ" << dset->simparams.tsobj << "ssprof count"
-                        << dset->simparams.sim_speed_prof.count();
-               QString runID = edata->runID;
+            if ( dset->simparams.tsobj == NULL  ||
+                 dset->simparams.sim_speed_prof.count() < 1 )
+            {  // Simparms does not yet have a loaded timestate
+DbgLv(0) << "solve_sim_calc_residuals_2 : TSOBJ" << dset->simparams.tsobj
+ << "ssprof count" << dset->simparams.sim_speed_prof.count();
+               QString runID     = edata->runID;
 #ifdef NO_DB
-                                                                                                                                       QString tmst_fpath = ( dset->tmst_file.isEmpty() ) ?
+               QString tmst_fpath = ( dset->tmst_file.isEmpty() ) ?
                                     "../" + runID + ".time_state.tmst" :
                                     dset->tmst_file;
 #else
-               QString tmst_fpath = US_Settings::resultDir() + "/" + runID + "/" + runID + ".time_state.tmst";
+               QString tmst_fpath = US_Settings::resultDir() +"/" + runID +"/" + runID + ".time_state.tmst";
 #endif
-               QFileInfo check_file(tmst_fpath);
+               QFileInfo check_file( tmst_fpath );
 
                if ( ( check_file.exists() )  &&  ( check_file.isFile() ) )
                {  // Timestate file exists
@@ -779,32 +928,27 @@ DbgLv(0)<< " norm_s norm_a norm_b" << norm_s << norm_a << norm_b
                   bool intv_1sec  = US_AstfemMath::timestate_onesec( tmst_fpath, simdat );
 DbgLv(1) << "solve_sim_calc_residuals_2 : intv_1sec" << intv_1sec;
 
-                  if (intv_1sec) {
-                     dset->simparams.simSpeedsFromTimeState(tmst_fpath);
-                     DbgLv(0) << "solve_sim_calc_residuals_2 : sim_speed_prof count"
-                              << dset->simparams.sim_speed_prof.count() << " intv_1sec" << intv_1sec;
+                  if ( intv_1sec )
+                  {
+                     dset->simparams.simSpeedsFromTimeState( tmst_fpath );
+DbgLv(0) << "solve_sim_calc_residuals_2 : sim_speed_prof count" << dset->simparams.sim_speed_prof.count()
+ << " intv_1sec" << intv_1sec;
                   }
-                  DbgLv(1) << "solve_sim_calc_residuals_2 : timestate file exists" << tmst_fpath << " timestateobject="
-                           << dset->simparams.tsobj << "sspknt=" << dset->simparams.sim_speed_prof.count();
-                  DbgLv(1) << "solve_sim_calc_residuals_2 : ntimes" << dset->simparams.tsobj->time_count();
-               } else {  // Timestate file does not exist (will be created in astfem_rsa)
-                  DbgLv(1) << "solve_sim_2: timestate file does not exist" << tmst_fpath << dset->tmst_file;
+DbgLv(1) << "solve_sim_calc_residuals_2 : timestate file exists" << tmst_fpath
+ << " timestateobject=" << dset->simparams.tsobj << "sspknt=" << dset->simparams.sim_speed_prof.count();
+DbgLv(1) << "solve_sim_calc_residuals_2 : ntimes" << dset->simparams.tsobj->time_count();
+               }
+               else
+               {  // Timestate file does not exist (will be created in astfem_rsa)
+DbgLv(1) << "solve_sim_2: timestate file does not exist" << tmst_fpath << dset->tmst_file;
                }
             }
-            if (dset->simparams.meshType != US_SimulationParameters::ASTFVM){
-               model.components[0].s /= sd.s20w_correction;
-               model.components[0].D /= sd.D20w_correction;
-            }
-            DbgLv(2) << "   CR:113  rss now" << US_Memory::rss_now() << "cc" << cc;
 
-            QByteArray         simkey = simulate( model, dset, edata, simdat, bfg, csD );
-            US_DataIO::RawData rawsim; // As simulated, for cache
-            if ( simcache != nullptr )
-            {
-               rawsim = simdat; //  (shared unless modified)
-            }
+            US_SimCache::Sim sim;
+            QByteArray       simkey = simulate( model, dset, edata, sim, bfg, csD );
+            US_SimCache::Sim rawsim = sim; // As simulated, for cache (shared)
 #if 0
-                                                                                                                                    int nsc=simdat.scanCount();
+int nsc=simdat.scanCount();
 int npt=simdat.pointCount();
 int ms=nsc/2;
 int ls=nsc-1;
@@ -825,14 +969,17 @@ DbgLv(1) << "CR: sdat:"
                return;
             }
 
-            if (banddthr) {  // If band forming, hold data within thresholds; skip if all-zero
-               if (data_threshold(&simdat, zerothr, linethr, maxod, mfactor))
+            if ( banddthr )
+            {  // If band forming, hold data within thresholds; skip if all-zero
+               if ( threshold_sim( sim ) )
+               {
                   continue;
+               }
 
                ksols++;
             }
 
-            simulations << simdat;   // Save simulation (each datset,solute)
+            simulations << sim; // Save simulation (each datset,solute)
 
             if ( simcache != nullptr )
             { // Keep key and simulation, to keep any survivor in the cache
@@ -841,115 +988,136 @@ DbgLv(1) << "CR: sdat:"
             }
 
             // Populate the A matrix for the NNLS routine with simulation
-            DbgLv(1) << "   CR: A-fill  bndthr" << banddthr << "kodl ksols" << kodl << ksols;
-            int ks = ka;
+DbgLv(1) << "   CR: A-fill  bndthr" << banddthr << "kodl ksols" << kodl << ksols;
+            int ks         = ka;
 
             if ( kodl == 0 )
             {  // Normal case of no ODlimit substitutions
-               fill_a_column( simdat, nullptr, bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
+               fill_a_column( sim, nullptr, bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
             }
             else
             {  // Special case where ODlimit substitutions are in B matrix
-               fill_a_column( simdat, nnls_b.constData(), bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
+               fill_a_column( sim, nnls_b.constData(), bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
             }
 
 //DbgLv(1) << "CR: ks ka" << ks << ka
 // << "nnA s...k" << nnls_a[ks] << nnls_a[ks+1] << nnls_a[ka-2] << nnls_a[ka-1]
 // << "cc ee" << cc << ee << "kodl" << kodl;
-            DbgLv(1) << "CR: cc ee" << cc << ee << "ks ka" << ks << ka << "nnls_a sz" << nnls_a.count() << "  sz-kd"
-                     << (nnls_a.count() - ka);
+DbgLv(1) << "CR: cc ee" << cc << ee << "ks ka" << ks << ka << "nnls_a sz"
+ << nnls_a.count() << "  sz-kd" << (nnls_a.count()-ka);
          }  // Each data set
 
-         if (tikreg) {  // For Tikhonov Regularization append to each column
-            DbgLv(1) << "CR: cc" << cc << " (PRE-tikreg)";
-            append_tikhonov_rows( nnls_a, ka, cc - count_cut, ksolutes, alphad );
+         if ( tikreg )
+         {  // For Tikhonov Regularization append to each column
+DbgLv(1) << "CR: cc" << cc << " (PRE-tikreg)";
+append_tikhonov_rows( nnls_a, ka, cc - count_cut, ksolutes, alphad );
          }
-         norm_a = norm_a > 0.0 ? sqrt(norm_a) : 0.0;
+         norm_a         = norm_a > 0.0 ? sqrt( norm_a ) : 0.0;
 
-         if (norm_a < norm_cut) {
-            ka = kacol;
+         if ( norm_a < norm_cut )
+         {
+            ka             = kacol;
             nsolutes--;
             count_cut++;
             cutsols << cc;
 //DbgLv(1)<< " norm is becoming zero -- norm_a" << norm_a << "count_cut" << count_cut;
-         } else
+         }
+         else
             usesols << cc;
-         if (signal_wanted && ++kstep == increp) {  // If asked for and step at increment, signal progress
-            emit work_progress(increp);
+         if ( signal_wanted  &&  ++kstep == increp )
+         {  // If asked for and step at increment, signal progress
+            emit work_progress( increp );
             kstep = 0;                     // Reset step count
          }
       }   // Each solute
    }  // Constant f/f0  (or other stype>9)
 
-   else {
-      DbgLv(1) << " Special case of custom grid";
+   else
+   {
+DbgLv(1)<<" Special case of custom grid";
       //======================================================================
       // Special case of custom grid
       //======================================================================
-      int attr_x = 0;      // Set X is s
-      int attr_y = 4;      // Set Y is D
-      int attr_z = 3;      // Set Z is vbar
-      int smask = (attr_x << 6) | (attr_y << 3) | attr_z;
+      int attr_x     = 0;      // Set X is s
+      int attr_y     = 4;      // Set Y is D
+      int attr_z     = 3;      // Set Z is vbar
+      int smask      = ( attr_x << 6 ) | ( attr_y << 3 ) | attr_z;
 
-      for (int cc = 0; cc < ksolutes; cc++) {  // Solve for each solute
-         if (abort) return;
-         int bx = 0;
-         int kacol = ka;
-         double norm_a = 0.0;
+      for ( int cc = 0; cc < ksolutes; cc++ )
+      {  // Solve for each solute
+         if ( abort ) return;
+         int bx         = 0;
+         int kacol      = ka;
+         double norm_a  = 0.0;
 
-         for (int ee = offset; ee < lim_offs; ee++) {  // Solve for each data set
-            US_Math2::SolutionData sd;
-            DataSet *dset = data_sets[ee];
-            US_DataIO::EditedData *edata = banddthr ? &wdata : &dset->run_data;
-            US_DataIO::RawData simdat;
-            npoints = edata->pointCount();
-            nscans = edata->scanCount();
-            double avtemp = dset->temperature;
-            zcomponent.vbar20 = dset->vbar20;
-            model.components[0] = zcomponent;
+         for ( int ee = offset; ee < lim_offs; ee++ )
+         {  // Solve for each data set
+            US_Math2::SolutionData  sd;
+            DataSet*               dset   = data_sets[ ee ];
+            US_DataIO::EditedData* edata  = banddthr ? &wdata : &dset->run_data;
+            US_DataIO::RawData     simdat;
+            npoints        = edata->pointCount();
+            nscans         = edata->scanCount();
+            double avtemp  = dset->temperature;
+            zcomponent.vbar20     = dset->vbar20;
+            model.components[ 0 ] = zcomponent;
 
-            if (use_zsol) {
-               US_ZSolute::set_mcomp_values(model.components[0], sim_vals.zsolutes[cc], smask);
-            } else {
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_x);
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_y);
-               set_comp_attr(model.components[0], sim_vals.solutes[cc], attr_z);
+            if ( use_zsol )
+            {
+               US_ZSolute::set_mcomp_values( model.components[ 0 ],
+                                             sim_vals.zsolutes[ cc ], smask );
+            }
+            else
+            {
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_x );
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_y );
+               set_comp_attr( model.components[ 0 ], sim_vals.solutes[ cc ],
+                              attr_z );
             }
 
             // Fill in the missing component values
             model.update_coefficients();
 
             // Convert to experimental space
-            sd.viscosity = dset->viscosity;
-            sd.density = dset->density;
-            sd.manual = dset->manual;
-            sd.vbar20 = model.components[0].vbar20;
-            sd.vbar = US_Math2::adjust_vbar20(sd.vbar20, avtemp);
+            sd.viscosity   = dset->viscosity;
+            sd.density     = dset->density;
+            sd.manual      = dset->manual;
+            sd.vbar20      = model.components[ 0 ].vbar20;
+            sd.vbar        = US_Math2::adjust_vbar20( sd.vbar20, avtemp );
 
-            US_Math2::data_correction(avtemp, sd);
+            US_Math2::data_correction( avtemp, sd );
+
+            if ( dset->simparams.meshType != US_SimulationParameters::ASTFVM )
+            {  // Convert to experimental space (ASTFVM applies the buffer itself)
+               model.components[ 0 ].s   /= sd.s20w_correction;
+               model.components[ 0 ].D   /= sd.D20w_correction;
+            }
 
             // (simulate() initializes the simulation with the experiment's
             //  grid, unless it comes from the cache)
 
-            if (dbg_level > 1 && thrnrank < 2 && cc == 0) {
-               model.debug();
-               dset->simparams.debug();
+            if ( dbg_level>1 && thrnrank<2 && cc==0 )
+            {
+               model.debug(); dset->simparams.debug();
             }
 
             // Check if timestate file exists or not
-            if (dset->simparams.tsobj == NULL ||
-                dset->simparams.sim_speed_prof.count() < 1) {  // Simparms does not yet have a loaded timestate
-               DbgLv(0) << "solve_sim_calc_residuals_3 : TSOBJ" << dset->simparams.tsobj << "ssprof count"
-                        << dset->simparams.sim_speed_prof.count();
-               QString runID = edata->runID;
+            if ( dset->simparams.tsobj == NULL  ||
+                 dset->simparams.sim_speed_prof.count() < 1 )
+            {  // Simparms does not yet have a loaded timestate
+DbgLv(0) << "solve_sim_calc_residuals_3 : TSOBJ" << dset->simparams.tsobj
+ << "ssprof count" << dset->simparams.sim_speed_prof.count();
+               QString runID     = edata->runID;
 #ifdef NO_DB
-                                                                                                                                       QString tmst_fpath = ( dset->tmst_file.isEmpty() ) ?
+               QString tmst_fpath = ( dset->tmst_file.isEmpty() ) ?
                                     "../" + runID + ".time_state.tmst" :
                                     dset->tmst_file;
 #else
-               QString tmst_fpath = US_Settings::resultDir() + "/" + runID + "/" + runID + ".time_state.tmst";
+               QString tmst_fpath = US_Settings::resultDir() +"/" + runID +"/" + runID + ".time_state.tmst";
 #endif
-               QFileInfo check_file(tmst_fpath);
+               QFileInfo check_file( tmst_fpath );
 
                if ( ( check_file.exists() )  &&  ( check_file.isFile() ) )
                {  // Timestate file exists
@@ -957,43 +1125,42 @@ DbgLv(1) << "CR: sdat:"
                   bool intv_1sec  = US_AstfemMath::timestate_onesec( tmst_fpath, simdat );
 DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
 
-                  if (intv_1sec) {
-                     dset->simparams.simSpeedsFromTimeState(tmst_fpath);
-                     DbgLv(0) << "solve_sim_calc_residuals_3 : sim_speed_prof count"
-                              << dset->simparams.sim_speed_prof.count() << " intv_1sec" << intv_1sec;
+                  if ( intv_1sec )
+                  {
+                     dset->simparams.simSpeedsFromTimeState( tmst_fpath );
+DbgLv(0) << "solve_sim_calc_residuals_3 : sim_speed_prof count" << dset->simparams.sim_speed_prof.count()
+ << " intv_1sec" << intv_1sec;
                   }
-                  DbgLv(1) << "solve_sim_calc_residuals_3 : timestate file exists" << tmst_fpath << " timestateobject="
-                           << dset->simparams.tsobj << "sspknt=" << dset->simparams.sim_speed_prof.count();
-                  DbgLv(1) << "solve_sim_calc_residuals_3 : ntimes" << dset->simparams.tsobj->time_count();
-               } else {  // Timestate file does not exist (will be created in astfem_rsa)
-                  DbgLv(1) << "solve_sim_3: timestate file does not exist" << tmst_fpath << dset->tmst_file;
+DbgLv(1) << "solve_sim_calc_residuals_3 : timestate file exists" << tmst_fpath
+ << " timestateobject=" << dset->simparams.tsobj << "sspknt=" << dset->simparams.sim_speed_prof.count();
+DbgLv(1) << "solve_sim_calc_residuals_3 : ntimes" << dset->simparams.tsobj->time_count();
+               }
+               else
+               {  // Timestate file does not exist (will be created in astfem_rsa)
+DbgLv(1) << "solve_sim_3: timestate file does not exist" << tmst_fpath << dset->tmst_file;
                }
             }
 
-            if (dset->simparams.meshType != US_SimulationParameters::ASTFVM){
-               model.components[0].s /= sd.s20w_correction;
-               model.components[0].D /= sd.D20w_correction;
-            }
-            QByteArray         simkey = simulate( model, dset, edata, simdat, bfg, csD );
-            US_DataIO::RawData rawsim; // As simulated, for cache
-            if ( simcache != nullptr )
-            {
-               rawsim = simdat; //  (shared unless modified)
-            }
+            US_SimCache::Sim sim;
+            QByteArray       simkey = simulate( model, dset, edata, sim, bfg, csD );
+            US_SimCache::Sim rawsim = sim; // As simulated, for cache (shared)
             if ( abort )
             {
                mark_failed_solve( sim_vals, dataset_count );
                return;
             }
 
-            if (banddthr) {  // If band forming, hold data within thresholds; skip if all-zero
-               if (data_threshold(&simdat, zerothr, linethr, maxod, mfactor))
+            if ( banddthr )
+            {  // If band forming, hold data within thresholds; skip if all-zero
+               if ( threshold_sim( sim ) )
+               {
                   continue;
+               }
 
                ksols++;
             }
 
-            simulations << simdat;   // Save simulation (each datset,solute)
+            simulations << sim; // Save simulation (each datset,solute)
 
             if ( simcache != 0 )
             { // Keep key and simulation, to keep any survivor in the cache
@@ -1002,20 +1169,22 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
             }
 
 /*DEBUG*/
-            int ks = ka;
+int ks=ka;
 /*DEBUG*/
 
             // Populate the A matrix for the NNLS routine with simulation
             if ( kodl == 0 )
             {  // Normal case of no ODlimit substitutions
-               fill_a_column( simdat, nullptr, bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
+               fill_a_column( sim, nullptr, bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
             }
             else
             {  // Special case where ODlimit substitutions are in B matrix
-               fill_a_column( simdat, nnls_b.constData(), bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
+               fill_a_column( sim, nnls_b.constData(), bx, nnls_a, ka, nscans, npoints, norm_a, nullptr );
             }
-            DbgLv(1) << "CR: ks ka" << ks << ka << "nnA s...k" << nnls_a[ks] << nnls_a[ks + 1] << nnls_a[ka - 2]
-                     << nnls_a[ka - 1] << "cc ee" << cc << ee << "kodl" << kodl;
+DbgLv(1) << "CR: ks ka" << ks << ka
+ << "nnA s...k" << nnls_a[ks] << nnls_a[ks+1]
+ << nnls_a[ka-2] << nnls_a[ka-1]
+ << "cc ee" << cc << ee << "kodl" << kodl;
          }  // Each data set, custom grid
 
          if ( tikreg )
@@ -1023,87 +1192,105 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
             append_tikhonov_rows( nnls_a, ka, cc - count_cut, ksolutes, alphad );
          }
 
-         norm_a = norm_a > 0.0 ? sqrt(norm_a) : 0.0;
+         norm_a         = norm_a > 0.0 ? sqrt( norm_a ) : 0.0;
 
-         if (norm_a < norm_cut) {
-            ka = kacol;
+         if ( norm_a < norm_cut )
+         {
+            ka             = kacol;
             nsolutes--;
             count_cut++;
             cutsols << cc;
 //DbgLv(1)<< " norm is becoming zero -- norm_a" << norm_a << "count_cut" << count_cut;
-         } else
+         }
+         else
             usesols << cc;
-         DbgLv(1) << " norm_of_the_vector" << norm_a << "s k" << sim_vals.solutes[cc].s << sim_vals.solutes[cc].k;
-         if (signal_wanted && ++kstep == increp) {  // If asked for and step at increment, signal progress
-            emit work_progress(increp);
+DbgLv(1)<< " norm_of_the_vector" << norm_a  << "s k"
+ << sim_vals.solutes[cc].s << sim_vals.solutes[cc].k;
+         if ( signal_wanted  &&  ++kstep == increp )
+         {  // If asked for and step at increment, signal progress
+            emit work_progress( increp );
             kstep = 0;                     // Reset step count
          }
       }   // Each solute, custom grid
    }   // Custom grid
 
-   if (NSave != NULL) {
-      sv_norm.resize(nsolutes);
-      *NSave = sv_norm;
-      DbgLv(1) << "saving_norms  size=" << sv_norm.size() << nsolutes;
-      for (int ii = 0; ii < sv_norm.size(); ii++)
-         DbgLv(1) << "ii" << ii << "norm_value" << sv_norm[ii] << (*NSave)[ii];
+   if ( NSave != NULL )
+   {
+      sv_norm.resize( nsolutes );
+      *NSave       = sv_norm;
+DbgLv(1) << "saving_norms  size=" << sv_norm.size() << nsolutes;
+for ( int ii = 0; ii< sv_norm.size(); ii++ )
+ DbgLv(1) << "ii" << ii << "norm_value" << sv_norm[ii] << (*NSave)[ii];
    }
 
 //DebugTime("BEG:clcr-so");
-   if (count_cut > 0) {  // Compress solutes down to those uncut by norm comparison
-      int kk = 0;
+   if ( count_cut > 0 )
+   {  // Compress solutes down to those uncut by norm comparison
+      int kk       = 0;
 
-      if (use_zsol) {
-         for (int cc = 0; cc < ksolutes; cc++) {
-            if (cutsols.contains(cc)) continue;
+      if ( use_zsol )
+      {
+         for ( int cc = 0; cc < ksolutes; cc++ )
+         {
+            if ( cutsols.contains( cc ) )  continue;
 
-            sim_vals.zsolutes[kk++] = sim_vals.zsolutes[cc];
-         }
-      } else {
-         for (int cc = 0; cc < ksolutes; cc++) {
-            if (cutsols.contains(cc)) continue;
-
-            sim_vals.solutes[kk++] = sim_vals.solutes[cc];
+            sim_vals.zsolutes[ kk++ ] = sim_vals.zsolutes[ cc ];
          }
       }
 
-      if (kk != nsolutes) {
-         qDebug() << "KK!=NSOLUTES:  kk" << kk << "nsolutes" << nsolutes << "ksolutes" << ksolutes << "count_cut"
-                  << count_cut << cutsols.count();
+      else
+      {
+         for ( int cc = 0; cc < ksolutes; cc++ )
+         {
+            if ( cutsols.contains( cc ) )  continue;
+
+            sim_vals.solutes[ kk++ ]  = sim_vals.solutes[ cc ];
+         }
       }
-      DbgLv(1) << " norm cuts for #solutes=" << ksolutes << ":  count_cut" << count_cut;
+
+      if ( kk != nsolutes )
+      {
+         qDebug() << "KK!=NSOLUTES:  kk" << kk << "nsolutes" << nsolutes
+                  << "ksolutes" << ksolutes
+                  << "count_cut" << count_cut << cutsols.count();
+      }
+DbgLv(1)<< " norm cuts for #solutes=" << ksolutes << ":  count_cut" << count_cut;
    }
 
-   if (tikreg && (nsolutes != ksolutes)) {  // For regularization and norm-tolerance change in solutes, redo A
-      narows = ntotal + nsolutes;
-      int ja = 0;
-      int ka = 0;
+   if ( tikreg  &&  ( nsolutes != ksolutes ) )
+   {  // For regularization and norm-tolerance change in solutes, redo A
+      narows       = ntotal + nsolutes;
+      int ja       = 0;
+      int ka       = 0;
 
-      for (int cc = 0; cc < nsolutes; cc++) {
+      for ( int cc = 0; cc < nsolutes; cc++ )
+      {
          // Copy simulation point row values
-         for (int aa = 0; aa < ntotal; aa++) {
-            nnls_a[ka++] = nnls_a[ja++];
+         for ( int aa = 0; aa < ntotal; aa++ )
+         {
+            nnls_a[ ka++ ] = nnls_a[ ja++ ];
          }
 
          // Rebuild alpha-diagonal part of row
-         for (int aa = 0; aa < nsolutes; aa++) {
-            nnls_a[ka++] = (aa == cc) ? alphad : 0.0;
+         for ( int aa = 0; aa < nsolutes; aa++ )
+         {
+            nnls_a[ka++] = (T) ( ( aa == cc ) ? alphad : 0.0 );
          }
 
          // Bump past old alpha-diagonal rows of input
-         ja += ksolutes;
+         ja          += ksolutes;
       }
    }
 
    nsolutes = banddthr ? ksols : nsolutes;
 
-   if (signal_wanted && kstep > 0)  // If signals and steps done, report
-           emit work_progress(kstep);
+   if ( signal_wanted  &&  kstep > 0 )  // If signals and steps done, report
+      emit work_progress( kstep );
 
-   if (abort) return;
+   if ( abort ) return;
 
 #if 0
-                                                                                                                           /////////////////////////////////////////////////////
+   /////////////////////////////////////////////////////
    // Build the nsolutes x nsolutes angles vector
    /////////////////////////////////////////////////////
    int nangles  = nsolutes * nsolutes;
@@ -1151,21 +1338,24 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
 #endif
 
 
-   int kstodo = nsolutes / 50;          // Set steps count for NNLS
-   kstodo = qMax(kstodo, 2);
-   DbgLv(1) << "   CR:200  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+   int kstodo   = nsolutes / 50;          // Set steps count for NNLS
+   kstodo       = qMax( kstodo, 2 );
+DbgLv(1) << "   CR:200  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 //DebugTime("BEG:clcr-cn");
 //------------------------------------------
 //Check linear independence of nnls_a matrix
 //------------------------------------------
-   DbgLv(1) << "subha_nnls_a size: " << nnls_a.size() << nscans << npoints << "nsolutes=" << nsolutes;
+DbgLv(1)<<"subha_nnls_a size: " << nnls_a.size() << nscans << npoints << "nsolutes=" << nsolutes;
 //------------------------------------------
 
-   if ( calc_ti  ||  calc_ri )
-   {  // Compute concentrations with TI and/or RI noise algebraically removed
-      if (abort) return;
-      QVector< int > dscans;     // Scans of each data set
-      QVector< int > dpoints;    // Radial points of each data set
+if ( calc_ti || calc_ri )
+{ // Compute concentrations with TI and/or RI noise algebraically removed
+   if ( abort )
+   {
+      return;
+   }
+   QVector<int> dscans;  // Scans of each data set
+   QVector<int> dpoints; // Radial points of each data set
 
    for ( int ee = offset; ee < lim_offs; ee++ )
    {
@@ -1188,25 +1378,30 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
                  << dpoints << narows;
    }
 
-      if (abort) return;
+   if ( abort )
+   {
+      return;
+   }
 
-      if (signal_wanted)
-      {  // Report noise and NNLS steps done
-         emit work_progress( sq( nsolutes ) / 10 + kstodo );
-      }
-   }  // End tinoise and/or rinoise calculation
+   if ( signal_wanted )
+   { // Report noise and NNLS steps done
+      emit work_progress( sq( nsolutes ) / 10 + kstodo );
+   }
+} // End tinoise and/or rinoise calculation
 
-   else {  // No TI or RI noise
-      if (abort) return;
-      DbgLv(2) << "   CR:210  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+   else
+   {  // No TI or RI noise
+      if ( abort ) return;
+DbgLv(2) << "   CR:210  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 
-      if (ASave != NULL && BSave != NULL) {
-         narows = tikreg ? (ntotal + nsolutes) : ntotal;
-         navals = narows * nsolutes;
-         nnls_a.resize(navals);
-         sv_nnls_a = nnls_a;
-         sv_nnls_b = nnls_b;
-         DbgLv(1) << "no_ti_or_ri: CR: sv_nnls_a size" << sv_nnls_a.size() << nnls_a.size();
+      if ( ASave != NULL  &&  BSave != NULL )
+      {
+         narows    = tikreg ? ( ntotal + nsolutes ) : ntotal;
+         navals    = narows * nsolutes;
+         nnls_a.resize( navals );
+         sv_nnls_a = as_doubles( nnls_a );
+         sv_nnls_b = as_doubles( nnls_b );
+         DbgLv( 1 ) << "no_ti_or_ri: CR: sv_nnls_a size" << sv_nnls_a.size() << nnls_a.size();
       }
 
 //DebugTime("BEG:clcr-nl");
@@ -1219,78 +1414,87 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
          DbgLv( 0 ) << "CR: *WARNING* NNLS iteration limit reached, nsolutes narows" << nsolutes << narows;
       }
 
-      DbgLv(2) << "   CR:211  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
-      if (lim_offs > 1 && (thrnrank == 1 || thrnrank == 11)) {
-         DbgLv(1) << "CR: narows nsolutes" << narows << nsolutes;
-         DbgLv(1) << "CR:  a0 a1 b0 b1" << nnls_a[0] << nnls_a[1] << nnls_b[0] << nnls_b[1];
-      }
+DbgLv(2) << "   CR:211  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+if(lim_offs>1&&(thrnrank==1||thrnrank==11))
+{
+ DbgLv(1) << "CR: narows nsolutes" << narows << nsolutes;
+ DbgLv(1) << "CR:  a0 a1 b0 b1" << nnls_a[0] << nnls_a[1] << nnls_b[0] << nnls_b[1];
+}
 
-      if (abort) return;
+      if ( abort ) return;
 
-      if (signal_wanted)
-              emit work_progress(kstodo);     // Report no-noise NNLS steps done
+      if ( signal_wanted )
+         emit work_progress( kstodo );     // Report no-noise NNLS steps done
       // Note:  ti_noise and ri_noise are already zero
 
    }  // End of core calculations
 
-   sim_vals.maxrss = US_Memory::rss_max(sim_vals.maxrss);
+   sim_vals.maxrss = US_Memory::rss_max( sim_vals.maxrss );
 //DbgLv(1) << "   CR:na  rss now,max" << US_Memory::rss_now() << sim_vals.maxrss;
-   DbgLv(1) << "   CR:na  rss now,max" << US_Memory::rss_now() << sim_vals.maxrss << &sim_vals;
+DbgLv(1) << "   CR:na  rss now,max" << US_Memory::rss_now() << sim_vals.maxrss
+ << &sim_vals;
 
    nnls_a.clear();
    nnls_b.clear();
 //DebugTime("END:clcr-nn");
 
-   DbgLv(1) << "CR: kstodo" << kstodo;
-   if (abort) return;
+DbgLv(1) << "CR: kstodo" << kstodo;
+   if ( abort ) return;
 
    // Size simulation data and initialize concentrations to zero
    int kscans = 0;
-   int jscan = 0;
+   int jscan  = 0;
 
-   for (int ee = offset; ee < lim_offs; ee++) {
+   for ( int ee = offset; ee < lim_offs; ee++ )
+   {
       US_DataIO::RawData tdata;      // Init temp sim data with edata's grid
-      US_AstfemMath::initSimData(tdata, data_sets[ee]->run_data, 0.0);
+      US_AstfemMath::initSimData( tdata, data_sets[ ee ]->run_data, 0.0 );
 
-      int nscans = tdata.scanData.size();
-      kscans += nscans;
-      sim_vals.sim_data.scanData.resize(kscans);
+      int nscans  = tdata.scanData.size();
+      kscans     += nscans;
+      sim_vals.sim_data.scanData.resize( kscans );
 
-      if (ee == offset) {
+      if ( ee == offset )
+      {
          sim_vals.sim_data = tdata;   // Init (first) dataset sim data
          jscan += nscans;
-      } else {
-         for (int ss = 0; ss < nscans; ss++) {  // Append zeroed-scans sim_data for multiple data sets
-            DbgLv(1) << "CR:     ss jscan" << ss << jscan << "ee kscans nscans" << ee << kscans << nscans;
-            sim_vals.sim_data.scanData[jscan++] = tdata.scanData[ss];
+      }
+      else
+      {
+         for ( int ss = 0; ss < nscans; ss++ )
+         {  // Append zeroed-scans sim_data for multiple data sets
+DbgLv(1) << "CR:     ss jscan" << ss << jscan << "ee kscans nscans" << ee << kscans << nscans;
+            sim_vals.sim_data.scanData[ jscan++ ] = tdata.scanData[ ss ];
          }
       }
-      DbgLv(2) << "   CR:221  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+DbgLv(2) << "   CR:221  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
    }
 
-   if (lim_offs > 1 && (thrnrank == 1 || thrnrank == 11))
-      DbgLv(1) << "CR:       jscan kscans" << jscan << kscans;
+if( lim_offs>1&&( thrnrank==1||thrnrank==11 ) )
+ DbgLv(1) << "CR:       jscan kscans" << jscan << kscans;
 
    // This is a little tricky.  The simulations structure was created above
    // in a loop that alternates experiments with each solute.  In the loop
    // below, the simulation structure alters that order to group all solutes
    // for each experiment together
 
-   if (thrnrank == 1) DbgLv(1) << "CR: nsolutes" << nsolutes;
-   if (lim_offs > 1 && (thrnrank == 1 || thrnrank == 11)) DbgLv(1) << "CR: nsolutes" << nsolutes;
+if(thrnrank==1) DbgLv(1) << "CR: nsolutes" << nsolutes;
+if( lim_offs>1&&( thrnrank==1||thrnrank==11 ) ) DbgLv(1) << "CR: nsolutes" << nsolutes;
 
-   for (int cc = 0; cc < nsolutes; cc++) {
-      double soluval = nnls_x[cc];  // Computed concentration, this solute
-      if (thrnrank == 1) DbgLv(1) << "CR: cc soluval" << cc << soluval;
-      if (lim_offs > 1 && (thrnrank == 1 || thrnrank == 11)) DbgLv(1) << "CR: cc soluval" << cc << soluval;
+   for ( int cc = 0; cc < nsolutes; cc++ )
+   {
+      double soluval = nnls_x[ cc ];  // Computed concentration, this solute
+      if(thrnrank==1) DbgLv(1) << "CR: cc soluval" << cc << soluval;
+      if(lim_offs>1&&(thrnrank==1||thrnrank==11)) DbgLv(1) << "CR: cc soluval" << cc << soluval;
 
-      if (soluval > 0.0) {  // If concentration non-zero, need to sum in simulation data
-         if (lim_offs > 1 && (thrnrank == 1 || thrnrank == 11))
-            DbgLv(1) << "CR: cc soluval" << cc << soluval << "cc-old" << usesols[cc];
-         int scnx = 0;
-         int sim_ix = usesols[cc] * dataset_count;
+      if ( soluval > 0.0 )
+      {  // If concentration non-zero, need to sum in simulation data
+if( lim_offs>1&&(thrnrank==1||thrnrank==11) )
+ DbgLv(1) << "CR: cc soluval" << cc << soluval << "cc-old" << usesols[cc];
+         int scnx    = 0;
+         int sim_ix  = usesols[ cc ] * dataset_count;
 
-         if ( simcache != nullptr )
+         if ( simcache != 0 )
          { // Keep the simulations of a surviving solute in the cache
             int sim_lx = qMin( sim_ix + dataset_count, (int) simkeys.size() );
 
@@ -1298,79 +1502,93 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
             {
                if ( !simkeys[jx].isEmpty() )
                {
-                  simcache->store( simkeys[jx], rawsims[jx], true );
+                  simcache->store_sim( simkeys[jx], rawsims[jx], true );
                }
             }
          }
-         if (soluval > 1.0)
-            DbgLv(1) << thrnrank << ": SOLUVAL" << soluval << "cc" << cc << "sim_ix" << sim_ix << "ksol nsol"
-                     << ksolutes << nsolutes;
+if(soluval>1.0)
+ DbgLv(1) << thrnrank << ": SOLUVAL" << soluval << "cc" << cc << "sim_ix" << sim_ix
+  << "ksol nsol" << ksolutes << nsolutes;
 
-         for (int ee = offset; ee < lim_offs; ee++, sim_ix++) {
+         for ( int ee = offset; ee < lim_offs; ee++, sim_ix++ )
+         {
             // Input sims (ea.dset, ea.solute); out sims (sum.solute, ea.dset)
 //            int sim_ix  = cc * dataset_count + ee - offset;
-            US_DataIO::RawData *idata = &simulations[sim_ix];
-            US_DataIO::RawData *sdata = &sim_vals.sim_data;
-            int nscans = idata->scanCount();
+            const US_SimCache::Sim* idata   = &simulations[sim_ix];
+            US_DataIO::RawData*     sdata = &sim_vals.sim_data;
+            int nscans  = idata->scanCount();
             int npoints = idata->pointCount();
-            if (lim_offs > 1 && (thrnrank == 1 || thrnrank == 11))
-               DbgLv(1) << "CR:    ee sim_ix np ns scnx" << ee << sim_ix << npoints << nscans << scnx;
-            if (soluval > 1.0)
-               DbgLv(1) << thrnrank << ":  SOLUVAL>1  ee nscans npoints" << ee << nscans << npoints << "idatamm"
-                        << idata->value(nscans / 2, npoints / 2);
+if(lim_offs>1&&(thrnrank==1||thrnrank==11))
+ DbgLv(1) << "CR:    ee sim_ix np ns scnx" << ee << sim_ix << npoints << nscans << scnx;
+if(soluval>1.0)
+ DbgLv(1) << thrnrank << ":  SOLUVAL>1  ee nscans npoints" << ee << nscans << npoints
+  << "idatamm" << idata->value(nscans/2,npoints/2);
 
-            for (int ss = 0; ss < nscans; ss++, scnx++) {
-               double*       sv = sdata->scanData[scnx].rvalues.data();
-               const double* iv = idata->scanData.at( ss ).rvalues.constData();
+            for ( int ss = 0; ss < nscans; ss++, scnx++ )
+            {
+               double* sv = sdata->scanData[scnx].rvalues.data();
 
-               for (int rr = 0; rr < npoints; rr++) {
-                  sv[rr] += ( soluval * iv[rr] );
+               if ( idata->is_float() )
+               { // (Floats convert exactly:  the same sums as from doubles)
+                  const float* iv = idata->fscan( ss );
+
+                  for ( int rr = 0; rr < npoints; rr++ )
+                  {
+                     sv[rr] += ( soluval * (double) iv[rr] );
+                  }
+               }
+               else
+               {
+                  const double* iv = idata->dscan( ss );
+
+                  for ( int rr = 0; rr < npoints; rr++ )
+                  {
+                     sv[rr] += ( soluval * iv[rr] );
+                  }
                }
             }
-            DbgLv(2) << "   CR:231  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+DbgLv(2) << "   CR:231  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 //*DEBUG*
-            int ss = nscans / 2;
-            int rr = npoints / 2;
-            if (thrnrank == 1) {
-               DbgLv(1) << "CR:   scnx ss rr" << scnx << ss << rr;
-               if (use_zsol) {
-                  DbgLv(1) << "CR:     x y z" << sim_vals.zsolutes[cc].x * 1.0e+13 << sim_vals.zsolutes[cc].y
-                           << sim_vals.zsolutes[cc].z << "sval" << soluval << "idat sdat" << idata->value(ss, rr)
-                           << sdata->value(ss, rr);
-                  if (soluval > 100.0) {
-                     double drval = 0.0;
-                     double dmax = 0.0;
-                     double dsum = 0.0;
-                     for (int ss = 0; ss < nscans; ss++) {
-                        for (int rr = 0; rr < npoints; rr++) {
-                           drval = idata->value(ss, rr);
-                           dmax = qMax(dmax, drval);
-                           dsum += drval;
-                        }
-                     }
-                     DbgLv(1) << "CR:B x y" << sim_vals.zsolutes[cc].x * 1.0e+13 << sim_vals.zsolutes[cc].y << "sval"
-                              << soluval << "amax asum" << dmax << dsum;
-                  }
-               } else {
-                  DbgLv(1) << "CR:     s k v" << sim_vals.solutes[cc].s * 1.0e+13 << sim_vals.solutes[cc].k
-                           << sim_vals.solutes[cc].v << "sval" << soluval << "idat sdat" << idata->value(ss, rr)
-                           << sdata->value(ss, rr);
-                  if (soluval > 100.0) {
-                     double drval = 0.0;
-                     double dmax = 0.0;
-                     double dsum = 0.0;
-                     for (int ss = 0; ss < nscans; ss++) {
-                        for (int rr = 0; rr < npoints; rr++) {
-                           drval = idata->value(ss, rr);
-                           dmax = qMax(dmax, drval);
-                           dsum += drval;
-                        }
-                     }
-                     DbgLv(1) << "CR:B s k" << sim_vals.solutes[cc].s * 1.0e+13 << sim_vals.solutes[cc].k << "sval"
-                              << soluval << "amax asum" << dmax << dsum;
-                  }
-               }
-            }
+int ss=nscans/2;
+int rr=npoints/2;
+if ( thrnrank==1 )
+{
+ DbgLv(1) << "CR:   scnx ss rr" << scnx << ss << rr;
+ if( use_zsol )
+ {
+DbgLv(1) << "CR:     x y z" << sim_vals.zsolutes[cc].x*1.0e+13
+ << sim_vals.zsolutes[cc].y << sim_vals.zsolutes[cc].z << "sval" << soluval
+ << "idat sdat" << idata->value(ss,rr) << sdata->value(ss,rr);
+  if ( soluval>100.0 )
+  {
+   double drval=0.0; double dmax=0.0; double dsum=0.0;
+   for ( int ss=0;ss<nscans;ss++ )
+   {
+    for ( int rr=0; rr<npoints; rr++ )
+     { drval=idata->value(ss,rr); dmax=qMax(dmax,drval); dsum+=drval; }
+   }
+DbgLv(1) << "CR:B x y" << sim_vals.zsolutes[cc].x*1.0e+13
+ << sim_vals.zsolutes[cc].y << "sval" << soluval << "amax asum" << dmax << dsum;
+  }
+ }
+ else
+ {
+DbgLv(1) << "CR:     s k v" << sim_vals.solutes[cc].s*1.0e+13
+ << sim_vals.solutes[cc].k << sim_vals.solutes[cc].v << "sval" << soluval
+ << "idat sdat" << idata->value(ss,rr) << sdata->value(ss,rr);
+  if ( soluval>100.0 )
+  {
+   double drval=0.0; double dmax=0.0; double dsum=0.0;
+   for ( int ss=0;ss<nscans;ss++ )
+   {
+    for ( int rr=0; rr<npoints; rr++ )
+    { drval=idata->value(ss,rr); dmax=qMax(dmax,drval); dsum+=drval; }
+   }
+DbgLv(1) << "CR:B s k" << sim_vals.solutes[cc].s*1.0e+13
+ << sim_vals.solutes[cc].k << "sval" << soluval << "amax asum" << dmax << dsum;
+  }
+ }
+}
 //*DEBUG*
          }
       }
@@ -1389,93 +1607,110 @@ DbgLv(1) << "solve_sim_calc_residuals_3 : intv_1sec" << intv_1sec;
 DbgLv(2) << "   CR:301  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 
    // Calculate residuals and rmsd values
-   for (int ee = offset; ee < lim_offs; ee++, kdsx++) {
-      DataSet *dset = data_sets[ee];
-      US_DataIO::EditedData *edata = banddthr ? &wdata : &dset->run_data;
-      int npoints = edata->pointCount();
-      int nscans = edata->scanCount();
-      int kntcs = 0;
-      double varidset = 0.0;
-      QVector<double> flat_residuals (nscans * npoints);
-      const double*   tiv = tinvec.constData() + tinoffs;
+   for ( int ee = offset; ee < lim_offs; ee++, kdsx++ )
+   {
+      DataSet*                dset  = data_sets[ ee ];
+      US_DataIO::EditedData*  edata = banddthr ? &wdata : &dset->run_data;
+      int    npoints   = edata->pointCount();
+      int    nscans    = edata->scanCount();
+      int    kntcs     = 0;
+      double varidset  = 0.0;
+      QVector<double> flat_residuals( nscans * npoints );
 
-      for (int ss = 0; ss < nscans; ss++, scnx++) {  // Create residuals dset:  exp - sim - noise(s)
+      const double*           tiv = tinvec.constData() + tinoffs;
+
+      for ( int ss = 0; ss < nscans; ss++, scnx++ )
+      {  // Create residuals dset:  exp - sim - noise(s)
          const double* ev  = edata->scanData.at( ss ).rvalues.constData();
          const double* sv  = sdata->scanData.at( scnx ).rvalues.constData();
          double*       rv  = resid->scanData[scnx].rvalues.data();
          double        riv = rinvec[ss + rinoffs];
 
-         for (int rr = 0; rr < npoints; rr++) {
+         for ( int rr = 0; rr < npoints; rr++ )
+         {
             double resval = ev[rr] - sv[rr] - tiv[rr] - riv;
             rv[rr]        = resval;
             flat_residuals[kntcs] = resval;
-            double r2 = sq(resval);
-            variance += r2;
-            varidset += r2;
+
+            double r2    = sq( resval );
+            variance    += r2;
+            varidset    += r2;
             kntcs++;
          }
       }
 
-      rmsds[kdsx] = varidset;          // Variance for a data set
-      kntva[kdsx] = kntcs;
-      ktotal += kntcs;
-      tinoffs += npoints;
-      rinoffs += nscans;
-      DbgLv(1) << "CR: kdsx variance" << kdsx << varidset << variance;
-      sim_vals.global_metrics = US_StatsEngine::calculateGlobalMetrics(flat_residuals);
+      rmsds[ kdsx ]  = varidset;          // Variance for a data set
+      kntva[ kdsx ]  = kntcs;
+      ktotal        += kntcs;
+      tinoffs       += npoints;
+      rinoffs       += nscans;
+DbgLv(1) << "CR: kdsx variance" << kdsx << varidset << variance;
+      sim_vals.global_metrics = US_StatsEngine::calculateGlobalMetrics( flat_residuals );
    }
 
-   sim_vals.variances.resize(dataset_count);
-   variance /= (double) ktotal;    // Total sets variance
+   sim_vals.variances.resize( dataset_count );
+   variance         /= (double)ktotal;    // Total sets variance
    sim_vals.variance = variance;
-   int kk = 0;
+   int kk    = 0;
 
-   for (int ee = offset; ee < lim_offs; ee++) {  // Scale variances for each data set
-      sim_vals.variances[kk] = rmsds[kk] / (double) (kntva[kk]);
-      DbgLv(1) << "CR:     kk variance" << sim_vals.variances[kk];
+   for ( int ee = offset; ee < lim_offs; ee++ )
+   {  // Scale variances for each data set
+      sim_vals.variances[ kk ] = rmsds[ kk ] / (double)( kntva[ kk ] );
+DbgLv(1) << "CR:     kk variance" <<  sim_vals.variances[kk];
       kk++;
    }
 
    // Store solutes for return
-   kk = 0;
+   kk        = 0;
 
-   if (use_zsol) {  // Use xyZ type solutes
-      for (int cc = 0; cc < nsolutes; cc++) {
-         if (nnls_x[cc] > 0.0) {  // Store solutes with non-zero concentrations
-            sim_vals.zsolutes[cc].c = nnls_x[cc];
-            sim_vals.zsolutes[kk++] = sim_vals.zsolutes[cc];
-         }
-      }
-   } else {  // Use old type solutes
-      for (int cc = 0; cc < nsolutes; cc++) {
-         if (nnls_x[cc] > 0.0) {  // Store solutes with non-zero concentrations
-            sim_vals.solutes[cc].c = nnls_x[cc];
-            sim_vals.solutes[kk++] = sim_vals.solutes[cc];
+   if ( use_zsol )
+   {  // Use xyZ type solutes
+      for ( int cc = 0; cc < nsolutes; cc++ )
+      {
+         if ( nnls_x[ cc ] > 0.0 )
+         {  // Store solutes with non-zero concentrations
+            sim_vals.zsolutes[ cc ].c = nnls_x[ cc ];
+            sim_vals.zsolutes[ kk++ ] = sim_vals.zsolutes[ cc ];
          }
       }
    }
-   DbgLv(2) << "   CR:310  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+   else
+   {  // Use old type solutes
+      for ( int cc = 0; cc < nsolutes; cc++ )
+      {
+         if ( nnls_x[ cc ] > 0.0 )
+         {  // Store solutes with non-zero concentrations
+            sim_vals.solutes[ cc ].c = nnls_x[ cc ];
+            sim_vals.solutes[ kk++ ] = sim_vals.solutes[ cc ];
+         }
+      }
+   }
+DbgLv(2) << "   CR:310  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 
    // Truncate solutes at non-zero count
-   DbgLv(1) << "CR: out solutes size" << kk;
+DbgLv(1) << "CR: out solutes size" << kk;
 
-   if (use_zsol) {
-      sim_vals.zsolutes.resize(qMax(kk, 1));
-      DbgLv(1) << "CR:   jj solute-c" << 0 << sim_vals.zsolutes[0].c;
-      DbgLv(1) << "CR:   jj solute-c" << 1 << (kk > 1 ? sim_vals.zsolutes[1].c : 0.0);
-      DbgLv(1) << "CR:   jj solute-c" << kk - 2 << (kk > 1 ? sim_vals.zsolutes[kk - 2].c : 0.0);
-      DbgLv(1) << "CR:   jj solute-c" << kk - 1 << (kk > 0 ? sim_vals.zsolutes[kk - 1].c : 0.0);
-   } else {
-      sim_vals.solutes.resize(qMax(kk, 1));
-      DbgLv(1) << "CR:   jj solute-c" << 0 << sim_vals.solutes[0].c;
-      DbgLv(1) << "CR:   jj solute-c" << 1 << (kk > 1 ? sim_vals.solutes[1].c : 0.0);
-      DbgLv(1) << "CR:   jj solute-c" << kk - 2 << (kk > 1 ? sim_vals.solutes[kk - 2].c : 0.0);
-      DbgLv(1) << "CR:   jj solute-c" << kk - 1 << (kk > 0 ? sim_vals.solutes[kk - 1].c : 0.0);
+   if ( use_zsol )
+   {
+      sim_vals.zsolutes.resize( qMax( kk, 1 ) );
+DbgLv(1) << "CR:   jj solute-c" << 0 << sim_vals.zsolutes[0].c;
+DbgLv(1) << "CR:   jj solute-c" << 1 << (kk>1?sim_vals.zsolutes[1].c:0.0);
+DbgLv(1) << "CR:   jj solute-c" << kk-2 << (kk>1?sim_vals.zsolutes[kk-2].c:0.0);
+DbgLv(1) << "CR:   jj solute-c" << kk-1 << (kk>0?sim_vals.zsolutes[kk-1].c:0.0);
    }
-   if (abort) return;
+   else
+   {
+      sim_vals.solutes.resize( qMax( kk, 1 ) );
+DbgLv(1) << "CR:   jj solute-c" << 0 << sim_vals.solutes[0].c;
+DbgLv(1) << "CR:   jj solute-c" << 1 << (kk>1?sim_vals.solutes[1].c:0.0);
+DbgLv(1) << "CR:   jj solute-c" << kk-2 << (kk>1?sim_vals.solutes[kk-2].c:0.0);
+DbgLv(1) << "CR:   jj solute-c" << kk-1 << (kk>0?sim_vals.solutes[kk-1].c:0.0);
+   }
+   if ( abort ) return;
    //double sum3 = 0.0;
    // Fill noise objects with any calculated vectors
-   if (calc_ti) {
+   if ( calc_ti )
+   {
       sim_vals.ti_noise << tinvec;
       //double sum2 = 0.0,nnls_ti_norm = 0.0;
       //for ( int i = 0; i <  sim_vals.ti_noise.size(); i++ )
@@ -1485,7 +1720,8 @@ DbgLv(2) << "   CR:301  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 //DbgLv(1)<<"nnls_ti_norm" <<  nnls_ti_norm;
    }
 
-   if (calc_ri) {
+   if ( calc_ri )
+   {
       sim_vals.ri_noise << rinvec;
       //double sum3 = 0.0,nnls_ri_norm;
       //for ( int i = 0; i <  sim_vals.ri_noise.size(); i++ )
@@ -1495,47 +1731,61 @@ DbgLv(2) << "   CR:301  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
    }
 
    // Compute and return the xnorm-squared value of concentrations
-   nsolutes = (use_zsol) ? sim_vals.zsolutes.size() : sim_vals.solutes.size();
-   DbgLv(1) << "CR:     nsolutes" << nsolutes;
+   nsolutes = ( use_zsol ) ? sim_vals.zsolutes.size()
+                           : sim_vals.solutes.size();
+DbgLv(1) << "CR:     nsolutes" << nsolutes;
    double xnorm = 0.0;
-   for (int jj = 0; jj < nsolutes; jj++) {
-      double cval = use_zsol ? sim_vals.zsolutes[jj].c : sim_vals.solutes[jj].c;
-      xnorm += sq(cval);
+   for ( int jj = 0; jj < nsolutes; jj++ )
+   {
+      double cval = use_zsol ? sim_vals.zsolutes[ jj ].c
+                             : sim_vals.solutes [ jj ].c;
+      xnorm      += sq( cval );
    }
-   DbgLv(2) << "   CR:320  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+DbgLv(2) << "   CR:320  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 
    sim_vals.xnormsq = xnorm;
-   DbgLv(1) << "CR:       xnormsq" << xnorm;
+DbgLv(1) << "CR:       xnormsq" << xnorm;
 
-   DbgLv(1) << "ASave=" << ASave << "BSave=" << BSave;
+DbgLv(1) << "ASave=" << ASave << "BSave=" << BSave;
 
    // If specified, return the A and B matrices (with or without padding)
-   if (ASave != NULL && BSave != NULL) {
-      DbgLv(1) << "entering for saving";
-      if (padAB) {  // Return A and B with padding for regularization
-         if (tikreg) {  // If regularization was used, return A and B with padding intact
-            (*ASave) = sv_nnls_a;
-            (*BSave) = sv_nnls_b;
-         } else {  // If no regularization, return A and B with padding added
+   if ( ASave != NULL  &&  BSave != NULL )
+   {
+DbgLv(1) << "entering for saving";
+      if ( padAB )
+      {  // Return A and B with padding for regularization
+         if ( tikreg )
+         {  // If regularization was used, return A and B with padding intact
+            (*ASave)     = sv_nnls_a;
+            (*BSave)     = sv_nnls_b;
+         }
+
+         else
+         {  // If no regularization, return A and B with padding added
             ASave->clear();
             BSave->clear();
-            int kk = 0;
+            int    kk    = 0;
 
-            for (int cc = 0; cc < nsolutes; cc++) {  // Save and pad A matrix, a column at a time
-               for (int jj = 0; jj < ntotal; jj++) {  // Save an A column
-                  (*ASave) << sv_nnls_a[kk++];
+            for ( int cc = 0; cc < nsolutes; cc++ )
+            {  // Save and pad A matrix, a column at a time
+               for ( int jj = 0; jj < ntotal; jj++ )
+               {  // Save an A column
+                  (*ASave) << sv_nnls_a[ kk++ ];
                }
 
-               for (int jj = 0; jj < nsolutes; jj++) {
+               for ( int jj = 0; jj < nsolutes; jj++ )
+               {
                   (*ASave) << 0.0;   // Pad an A column (zeroes for now)
                }
             }
 
-            for (int jj = 0; jj < ntotal; jj++) {  // Save the B matrix (vector)
-               (*BSave) << sv_nnls_b[jj];
+            for ( int jj = 0; jj < ntotal; jj++ )
+            {  // Save the B matrix (vector)
+               (*BSave) << sv_nnls_b[ jj ];
             }
 
-            for (int cc = 0; cc < nsolutes; cc++) {
+            for ( int cc = 0; cc < nsolutes; cc++ )
+            {
                (*BSave) << 0.0;      // Pad the B vector with zeroes
             }
          }
@@ -1543,48 +1793,61 @@ DbgLv(2) << "   CR:301  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
          // If we are doing padding, it is in preparation for regularization.
          // So, if any noise was calculated, it should be added to the
          // B vector.
-         if (calc_ri || calc_ti) {
-            int nscans = data_sets[0]->run_data.scanCount();
-            int npoints = data_sets[0]->run_data.pointCount();
-            int kk = 0;
+         if ( calc_ri || calc_ti )
+         {
+            int nscans   = data_sets[ 0 ]->run_data.scanCount();
+            int npoints  = data_sets[ 0 ]->run_data.pointCount();
+            int kk       = 0;
 
-            for (int ss = 0; ss < nscans; ss++) {
-               double rinoi = calc_ri ? rinvec[ss] : 0.0;
+            for ( int ss = 0; ss < nscans; ss++ )
+            {
+               double rinoi = calc_ri ? rinvec[ ss ] : 0.0;
 
-               for (int rr = 0; rr < npoints; rr++) {
-                  double tinoi = calc_ti ? tinvec[rr] : 0.0;
-                  (*BSave)[kk++] += (tinoi + rinoi);
+               for ( int rr = 0; rr <  npoints; rr++ )
+               {
+                  double tinoi = calc_ti ? tinvec[ rr ] : 0.0;
+                  (*BSave)[ kk++ ] += ( tinoi + rinoi );
                }
             }
          }
 
-      } else {  // Return A and B without any regularization padding
-         if (tikreg) {  // If regularization was used, remove padding
+      }
+
+      else
+      {  // Return A and B without any regularization padding
+         if ( tikreg )
+         {  // If regularization was used, remove padding
             ASave->clear();
             BSave->clear();
-            int kk = 0;
+            int    kk    = 0;
 
-            for (int cc = 0; cc < nsolutes; cc++) {
-               for (int jj = 0; jj < ntotal; jj++) {  // Save an A column
-                  (*ASave) << sv_nnls_a[kk++];
+            for ( int cc = 0; cc < nsolutes; cc++ )
+            {
+               for ( int jj = 0; jj < ntotal; jj++ )
+               {  // Save an A column
+                  (*ASave) << sv_nnls_a[ kk++ ];
                }
 
-               kk += nsolutes;    // Bump past regularization padding
+               kk  += nsolutes;    // Bump past regularization padding
             }
 
-            for (int jj = 0; jj < ntotal; jj++) {  // Save the B matrix (vector)
-               (*BSave) << sv_nnls_b[jj];
+            for ( int jj = 0; jj < ntotal; jj++ )
+            {  // Save the B matrix (vector)
+               (*BSave) << sv_nnls_b[ jj ];
             }
-         } else {  // If no regularization, return A and B as they are
-            (*ASave) = sv_nnls_a;
-            (*BSave) = sv_nnls_b;
-            DbgLv(1) << "CR: ASv: sv_nnls_a size" << sv_nnls_a.size() << ASave->size();
+         }
+
+         else
+         {  // If no regularization, return A and B as they are
+            (*ASave)     = sv_nnls_a;
+            (*BSave)     = sv_nnls_b;
+DbgLv(1) << "CR: ASv: sv_nnls_a size" << sv_nnls_a.size() << ASave->size();
          }
       }
    }
-   DbgLv(2) << "   CR:777  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
+DbgLv(2) << "   CR:777  rss now" << US_Memory::rss_now() << "thrn" << thrnrank;
 
-   DebugTime("END:calcres");
+DebugTime("END:calcres");
 
    return;
 }
@@ -1597,8 +1860,11 @@ void US_SolveSim::abort_work()
 
 // Remove noise means from the data rows of one vector (B or an A column):
 //  subtract the per-scan means (RI), then the per-radius means of the
-//  result (TI); return the removed means in v_tilde and v_bar
-static void remove_noise_means( double*    vals,
+//  result (TI); return the removed means in v_tilde and v_bar.  The values
+//  are doubles or (float NNLS) floats;  the means are double, and each
+//  value is computed in double and rounded once.
+template <class T>
+static void remove_noise_means( T*         vals,
                                 const int  nscans,
                                 const int  npoints,
                                 const bool calc_ti,
@@ -1612,8 +1878,8 @@ static void remove_noise_means( double*    vals,
 
       for ( int ss = 0; ss < nscans; ss++ )
       {
-         double* svals = vals + static_cast<size_t>( ss ) * npoints;
-         double  sum   = 0.0;
+         T*     svals = vals + static_cast<size_t>( ss ) * npoints;
+         double sum   = 0.0;
 
          for ( int rr = 0; rr < npoints; rr++ )
          {
@@ -1622,9 +1888,9 @@ static void remove_noise_means( double*    vals,
 
          v_tilde[ss] = sum * avgscale;
 
-         for (int rr = 0; rr < npoints; rr++)
+         for ( int rr = 0; rr < npoints; rr++ )
          {
-            svals[rr] -= v_tilde[ss];
+            svals[rr] = (T) ( svals[rr] - v_tilde[ss] );
          }
       }
    }
@@ -1633,14 +1899,14 @@ static void remove_noise_means( double*    vals,
    { // Per-radius means:  average over time at each radius
       double avgscale = 1.0 / (double) nscans;
 
-      for (int rr = 0; rr < npoints; rr++)
+      for ( int rr = 0; rr < npoints; rr++ )
       {
          v_bar[rr] = 0.0;
       }
 
       for ( int ss = 0; ss < nscans; ss++ )
       {
-         const double* svals = vals + static_cast<size_t>( ss ) * npoints;
+         const T* svals = vals + static_cast<size_t>( ss ) * npoints;
 
          for ( int rr = 0; rr < npoints; rr++ )
          {
@@ -1655,28 +1921,29 @@ static void remove_noise_means( double*    vals,
 
       for ( int ss = 0; ss < nscans; ss++ )
       {
-         double* svals = vals + static_cast<size_t>( ss ) * npoints;
+         T* svals = vals + static_cast<size_t>( ss ) * npoints;
 
          for ( int rr = 0; rr < npoints; rr++ )
          {
-            svals[rr] -= v_bar[rr];
+            svals[rr] = (T) ( svals[rr] - v_bar[rr] );
          }
       }
    }
 }
 
 // Compute concentrations by NNLS with TI and/or RI noise algebraically removed
-int US_SolveSim::nnls_noise( const int                noisflag,
-                             const QVector<int>&      nscans,
-                             const QVector<int>&      npoints,
-                             const int                nsolutes,
-                             const int                narows,
-                             QVector<double>&         nnls_a,
-                             QVector<double>&         nnls_b,
-                             QVector<double>&         nnls_x,
-                             QVector<double>&         tinvec,
-                             QVector<double>&         rinvec,
-                             const std::atomic<bool>* abort_flag )
+template <class T>
+static int nnls_noise_t( const int                noisflag,
+                         const QVector<int>&      nscans,
+                         const QVector<int>&      npoints,
+                         const int                nsolutes,
+                         const int                narows,
+                         QVector<T>&              nnls_a,
+                         QVector<T>&              nnls_b,
+                         QVector<T>&              nnls_x,
+                         QVector<double>&         tinvec,
+                         QVector<double>&         rinvec,
+                         const std::atomic<bool>* abort_flag )
 {
    const bool calc_ti = ( ( noisflag & 1 ) != 0 );
    const bool calc_ri = ( ( noisflag & 2 ) != 0 );
@@ -1785,6 +2052,37 @@ int US_SolveSim::nnls_noise( const int                noisflag,
    return rc;
 }
 
+int US_SolveSim::nnls_noise( const int                noisflag,
+                             const QVector<int>&      nscans,
+                             const QVector<int>&      npoints,
+                             const int                nsolutes,
+                             const int                narows,
+                             QVector<double>&         nnls_a,
+                             QVector<double>&         nnls_b,
+                             QVector<double>&         nnls_x,
+                             QVector<double>&         tinvec,
+                             QVector<double>&         rinvec,
+                             const std::atomic<bool>* abort_flag )
+{
+   return nnls_noise_t( noisflag, nscans, npoints, nsolutes, narows, nnls_a, nnls_b, nnls_x, tinvec, rinvec, abort_flag );
+}
+
+// (A, B and the concentrations in float precision)
+int US_SolveSim::nnls_noise( const int                noisflag,
+                             const QVector<int>&      nscans,
+                             const QVector<int>&      npoints,
+                             const int                nsolutes,
+                             const int                narows,
+                             QVector<float>&          nnls_a,
+                             QVector<float>&          nnls_b,
+                             QVector<float>&          nnls_x,
+                             QVector<double>&         tinvec,
+                             QVector<double>&         rinvec,
+                             const std::atomic<bool>* abort_flag )
+{
+   return nnls_noise_t( noisflag, nscans, npoints, nsolutes, narows, nnls_a, nnls_b, nnls_x, tinvec, rinvec, abort_flag );
+}
+
 // Variance and concentrations of a few solutes from the normal equations
 bool US_SolveSim::calc_variance_normal( int offset, int dataset_count, Simulation& sim_vals )
 {
@@ -1831,9 +2129,10 @@ bool US_SolveSim::calc_variance_normal( int offset, int dataset_count, Simulatio
    QVector<double>             cvec( dataset_count * nsolutes, 0.0 );
    QVector<double>             gram( dataset_count * ngram, 0.0 );
    QVector<int>                npts( dataset_count, 0 );
-   QVector<US_DataIO::RawData> sims( nsolutes * dataset_count );
+   QVector<US_SimCache::Sim>   sims( nsolutes * dataset_count );
    QVector<QByteArray>         simkeys( nsolutes * dataset_count );
    QVector<const double*>      sv( nsolutes );
+   QVector<double>             svrows; // Scan readings of float-form simulations
    US_Model                    model;
    model.components.resize( 1 );
 
@@ -1879,6 +2178,7 @@ bool US_SolveSim::calc_variance_normal( int offset, int dataset_count, Simulatio
       double* gm  = gram.data() + kd * ngram;
       double* cv  = cvec.data() + kd * nsolutes;
       double  bsq = 0.0;
+      svrows.resize( static_cast<qsizetype>( nsolutes ) * npoints );
 
       for ( int ss = 0; ss < nscans; ss++ )
       {
@@ -1886,7 +2186,24 @@ bool US_SolveSim::calc_variance_normal( int offset, int dataset_count, Simulatio
 
          for ( int cc = 0; cc < nsolutes; cc++ )
          {
-            sv[cc] = sims[kd * nsolutes + cc].scanData.at( ss ).rvalues.constData();
+            const US_SimCache::Sim& sim = sims[kd * nsolutes + cc];
+
+            if ( sim.is_float() )
+            { // The scan's readings as doubles (exactly)
+               const float* fv  = sim.fscan( ss );
+               double*      row = svrows.data() + static_cast<qsizetype>( cc ) * npoints;
+
+               for ( int rr = 0; rr < npoints; rr++ )
+               {
+                  row[rr] = fv[rr];
+               }
+
+               sv[cc] = row;
+            }
+            else
+            {
+               sv[cc] = sim.dscan( ss );
+            }
          }
 
          double bsqs = 0.0; // Per scan (pairwise-style summation)
@@ -2086,7 +2403,7 @@ bool US_SolveSim::calc_variance_normal( int offset, int dataset_count, Simulatio
          {
             for ( int kd = 0; kd < dataset_count; kd++ )
             {
-               simcache->store( simkeys[kd * nsolutes + cc], sims[kd * nsolutes + cc], true );
+               simcache->store_sim( simkeys[kd * nsolutes + cc], sims[kd * nsolutes + cc], true );
             }
          }
       }
@@ -2100,7 +2417,9 @@ bool US_SolveSim::calc_variance_normal( int offset, int dataset_count, Simulatio
 //  A cache hit skips US_Astfem_RSA::calculate and so its side effects on
 //  dset->simparams (timestate load, speed_step expansion, the sim flag);
 //  nothing after the simulation in calc_residuals may depend on them.
-QByteArray US_SolveSim::simulate( US_Model& model, DataSet* dset, US_DataIO::EditedData* edata, US_DataIO::RawData& simdat,
+//  With simfloat the simulation is in float form (rounded), shared with any
+//  cache in float mode:  neither a hit nor a store copies its readings.
+QByteArray US_SolveSim::simulate( US_Model& model, DataSet* dset, US_DataIO::EditedData* edata, US_SimCache::Sim& sim,
                                   US_Math_BF::Band_Forming_Gradient* bfg, US_LammAstfvm::CosedData* csD )
 {
    QByteArray simkey;
@@ -2140,13 +2459,14 @@ QByteArray US_SolveSim::simulate( US_Model& model, DataSet* dset, US_DataIO::Edi
 
       simkey = US_SimCache::sim_key( dskey->key, model.components[0] );
 
-      if ( simcache->fetch( simkey, simdat ) )
+      if ( simcache->fetch_sim( simkey, sim ) )
       {
          return simkey;
       }
    }
 
    // Initialize simulation data with the experiment's grid
+   US_DataIO::RawData simdat;
    US_AstfemMath::initSimData( simdat, *edata, 0.0 );
 
    int rc = 0;
@@ -2177,6 +2497,10 @@ QByteArray US_SolveSim::simulate( US_Model& model, DataSet* dset, US_DataIO::Edi
       return QByteArray();
    }
 
+   // Float form (rounded to float precision, as a cache in float mode stores
+   //  it) or double form (shared)
+   sim = US_SimCache::Sim::from_raw( simdat, simfloat );
+
    if ( rc != 0 )
    { // A stopped simulation is not a result to reuse
       return QByteArray();
@@ -2184,7 +2508,7 @@ QByteArray US_SolveSim::simulate( US_Model& model, DataSet* dset, US_DataIO::Edi
 
    if ( simcache != 0 )
    {
-      simcache->store( simkey, simdat, false );
+      simcache->store_sim( simkey, sim, false );
    }
 
    return simkey;
@@ -2208,115 +2532,162 @@ bool US_SolveSim::solve_failed() const
 }
 
 // Debug message with thread/processor number and elapsed time value
-void US_SolveSim::DebugTime(QString mtext) {
-   if (dbg_timing) {
-      qDebug() << "w" << thrnrank << "TM:" << mtext << startCalc.msecsTo(QDateTime::currentDateTime()) / 1000.0;
+void US_SolveSim::DebugTime( QString mtext )
+{
+   if ( dbg_timing )
+   {
+      qDebug() << "w" << thrnrank << "TM:" << mtext
+               << startCalc.msecsTo( QDateTime::currentDateTime() ) / 1000.0;
    }
+}
+
+// Band forming:  hold a simulation within the thresholds, as the double
+//  values the readings give (the simulation as computed stays unchanged,
+//  for the cache);  return flag if all-zero.  The thresholded simulation is
+//  in double form, also with "SimFloat=on":  band-forming fits keep the
+//  task's simulations in double memory (only the cache holds floats).
+bool US_SolveSim::threshold_sim( US_SimCache::Sim& sim )
+{
+   US_DataIO::RawData simdat;
+   sim.to_raw( simdat );
+
+   const bool allzero = data_threshold( &simdat, zerothr, linethr, maxod, mfactor );
+   sim                = US_SimCache::Sim::from_raw( simdat, false );
+   return allzero;
 }
 
 // Modify amplitude of data by thresholds and return flag if all-zero result
-bool
-US_SolveSim::data_threshold(US_DataIO::RawData *sdata, double zerothr, double linethr, double maxod, double mfactor) {
-   int nnzro = 0;
-   int nzset = 0;
-   int nntrp = 0;
-   int nclip = 0;
-   int npoints = sdata->pointCount();
-   int nscans = sdata->scanCount();
+bool US_SolveSim::data_threshold( US_DataIO::RawData* sdata,
+      double zerothr, double linethr, double maxod, double mfactor )
+{
+   int    nnzro   = 0;
+   int    nzset   = 0;
+   int    nntrp   = 0;
+   int    nclip   = 0;
+   int    npoints = sdata->pointCount();
+   int    nscans  = sdata->scanCount();
    double clipout = mfactor * maxod;
-   double thrfact = mfactor / (double) (linethr - zerothr);
-   double maxs = 0.0;
-   double maxsi = 0.0;
+   double thrfact = mfactor / (double)( linethr - zerothr );
+double maxs=0.0;
+double maxsi=0.0;
 
-   for (int ss = 0; ss < nscans; ss++) {
-      for (int rr = 0; rr < npoints; rr++) {
-         double avalue = sdata->value(ss, rr);
-         maxsi = qMax(maxsi, avalue);
+   for ( int ss = 0; ss < nscans; ss++ )
+   {
+      for ( int rr = 0; rr < npoints; rr++ )
+      {
+         double avalue = sdata->value( ss, rr );
+maxsi=qMax(maxsi,avalue);
 
-         if (avalue < zerothr) {  // Less than zero threshold:  set to zero
-            avalue = 0.0;
+         if ( avalue < zerothr )
+         {  // Less than zero threshold:  set to zero
+            avalue        = 0.0;
             nzset++;
-         } else if (avalue < linethr) {  // Between zero and linear threshold:  set to interpolated value
-            avalue *= ((avalue - zerothr) * thrfact);
+         }
+
+         else if ( avalue < linethr )
+         {  // Between zero and linear threshold:  set to interpolated value
+            avalue       *= ( ( avalue - zerothr ) * thrfact );
             nntrp++;
-         } else if (avalue < maxod) {  // Under maximum OD:  set to factor times input
-            avalue *= mfactor;
-         } else {  // Over maximum OD;  set to factor times maximum
-            avalue = clipout;
+         }
+
+         else if ( avalue < maxod )
+         {  // Under maximum OD:  set to factor times input
+            avalue       *= mfactor;
+         }
+
+         else
+         {  // Over maximum OD;  set to factor times maximum
+            avalue        = clipout;
             nclip++;
          }
 
-         if (avalue != 0.0)
+         if ( avalue != 0.0 )
             nnzro++;
-         maxs = qMax(maxs, avalue);
+maxs=qMax(maxs,avalue);
 
-         sdata->setValue(ss, rr, avalue);
+         sdata->setValue( ss, rr, avalue );
       }
    }
 
-   int lownnz = qRound(minnzsc * (double) (nscans * npoints));
-   nnzro = (nnzro < lownnz) ? 0 : nnzro;
-   DbgLv(1) << "  CR:THR: nnzro zs nt cl" << nnzro << nzset << nntrp << nclip;
+   int lownnz = qRound( minnzsc * (double)( nscans * npoints ) );
+   nnzro      = ( nnzro < lownnz ) ? 0 : nnzro;
+DbgLv(1) << "  CR:THR: nnzro zs nt cl" << nnzro << nzset << nntrp << nclip;
 //if(nnzro>0) {DbgLv(1) << "CR:THR: maxs" << maxs << maxsi << "mfact" << mfactor;}
 //else        {DbgLv(1) << "CR:THz: maxs" << maxs << nnzro << "mfact" << mfactor;}
 
-   return (nnzro == 0);
+   return ( nnzro == 0 );
 }
 
 // Modify amplitude by thresholds and flag if all-zero (for experiment data)
-bool US_SolveSim::data_threshold(US_DataIO::EditedData *edata, double zerothr, double linethr, double maxod,
-                                 double mfactor) {
-   int nnzro = 0;
-   int npoints = edata->pointCount();
-   int nscans = edata->scanCount();
+bool US_SolveSim::data_threshold( US_DataIO::EditedData* edata,
+      double zerothr, double linethr, double maxod, double mfactor )
+{
+   int    nnzro   = 0;
+   int    npoints = edata->pointCount();
+   int    nscans  = edata->scanCount();
    double clipout = mfactor * maxod;
-   double thrfact = mfactor / (double) (linethr - zerothr);
+   double thrfact = mfactor / (double)( linethr - zerothr );
 
-   for (int ss = 0; ss < nscans; ss++) {
-      for (int rr = 0; rr < npoints; rr++) {
-         double avalue = edata->value(ss, rr);
+   for ( int ss = 0; ss < nscans; ss++ )
+   {
+      for ( int rr = 0; rr < npoints; rr++ )
+      {
+         double avalue = edata->value( ss, rr );
 
-         if (avalue < zerothr) {  // Less than zero threshold:  set to zero
-            avalue = 0.0;
-         } else if (avalue < linethr) {  // Between zero and linear threshold:  set to interpolated value
-            avalue *= ((avalue - zerothr) * thrfact);
-         } else if (avalue < maxod) {  // Under maximum OD:  set to factor times input
-            avalue *= mfactor;
-         } else {  // Over maximum OD;  set to factor times maximum
-            avalue = clipout;
+         if ( avalue < zerothr )
+         {  // Less than zero threshold:  set to zero
+            avalue        = 0.0;
          }
 
-         if (avalue != 0.0)
+         else if ( avalue < linethr )
+         {  // Between zero and linear threshold:  set to interpolated value
+            avalue       *= ( ( avalue - zerothr ) * thrfact );
+         }
+
+         else if ( avalue < maxod )
+         {  // Under maximum OD:  set to factor times input
+            avalue       *= mfactor;
+         }
+
+         else
+         {  // Over maximum OD;  set to factor times maximum
+            avalue        = clipout;
+         }
+
+         if ( avalue != 0.0 )
             nnzro++;
 
-         edata->setValue(ss, rr, avalue);
+         edata->setValue( ss, rr, avalue );
       }
    }
 
-   return (nnzro == 0);
+   return ( nnzro == 0 );
 }
 
 // Set a model component attribute value
-void US_SolveSim::set_comp_attr(US_Model::SimulationComponent &component, US_Solute &solute, int attr_type) {
-   switch (attr_type) {
+void US_SolveSim::set_comp_attr( US_Model::SimulationComponent& component,
+      US_Solute& solute, int attr_type )
+{
+   switch ( attr_type )
+   {
       default:
       case ATTR_S:          // Sedimentation Coefficient
-         component.s = solute.s;
+         component.s      = solute.s;
          break;
       case ATTR_K:          // Frictional Ratio
-         component.f_f0 = solute.k;
+         component.f_f0   = solute.k;
          break;
       case ATTR_W:          // Molecular Weight
-         component.mw = solute.d;
+         component.mw     = solute.d;
          break;
       case ATTR_V:          // Partial Specific Volume (vbar)
          component.vbar20 = solute.v;
          break;
       case ATTR_D:          // Diffusion Coefficient
-         component.D = solute.d;
+         component.D      = solute.d;
          break;
       case ATTR_F:          // Frictional Coefficient
-         component.f = solute.d;
+         component.f      = solute.d;
          break;
    }
 }
@@ -2324,41 +2695,45 @@ void US_SolveSim::set_comp_attr(US_Model::SimulationComponent &component, US_Sol
 //-----------------------------------------
 // Subroutine to find angle between vectors
 //-----------------------------------------
-double US_SolveSim::angle_vectors(QVector<double> &v1, QVector<double> &v2, int nn) {
+double US_SolveSim::angle_vectors( QVector<double>& v1, QVector<double>& v2, int nn )
+{
    double angle = 0.0;
-   double sum1 = 0.0;
-   double sum2 = 0.0;
-   double sum3 = 0.0;
+   double sum1  = 0.0;
+   double sum2  = 0.0;
+   double sum3  = 0.0;
 
-   for (int ii = 0; ii < nn; ii++) {
-      sum1 += (v1[ii] * v2[ii]);
-      sum2 += (v1[ii] * v1[ii]);
-      sum3 += (v2[ii] * v2[ii]);
+   for ( int ii = 0; ii < nn; ii++ )
+   {
+      sum1        += ( v1[ ii ] * v2[ ii ] );
+      sum2        += ( v1[ ii ] * v1[ ii ] );
+      sum3        += ( v2[ ii ] * v2[ ii ] );
    }
 
-   sum1 = (sum1 != 0.0) ? sum1 : 1e-20;
-   sum2 = (sum2 != 0.0) ? sum2 : 1e-20;
-   angle = acos(sum1 / (sqrt(sum2) * sqrt(sum3)));
-   DbgLv(1) << "angle between two vectors: " << angle << "sum1=" << sum1 << "sum2=" << sum2 << "sum3=" << sum3;
+   sum1         = ( sum1 != 0.0 ) ? sum1 : 1e-20;
+   sum2         = ( sum2 != 0.0 ) ? sum2 : 1e-20;
+   angle        = acos( sum1 / ( sqrt( sum2 ) * sqrt( sum3 ) ) );
+DbgLv(1)<<"angle between two vectors: " << angle  << "sum1="<< sum1 <<"sum2="<< sum2 << "sum3=" <<  sum3;
    return angle;
 }
 
-double US_SolveSim::angle_vectors(double *v1, double *v2, int nn) {
+double US_SolveSim::angle_vectors( double* v1, double* v2, int nn )
+{
    double angle = 0.0;
-   double sum1 = 0.0;
-   double sum2 = 0.0;
-   double sum3 = 0.0;
+   double sum1  = 0.0;
+   double sum2  = 0.0;
+   double sum3  = 0.0;
 
-   for (int ii = 0; ii < nn; ii++) {
-      sum1 += (v1[ii] * v2[ii]);
-      sum2 += (v1[ii] * v1[ii]);
-      sum3 += (v2[ii] * v2[ii]);
+   for ( int ii = 0; ii < nn; ii++ )
+   {
+      sum1        += ( v1[ ii ] * v2[ ii ] );
+      sum2        += ( v1[ ii ] * v1[ ii ] );
+      sum3        += ( v2[ ii ] * v2[ ii ] );
    }
 
-   sum1 = (sum1 != 0.0) ? sum1 : 1e-20;
-   sum2 = (sum2 != 0.0) ? sum2 : 1e-20;
-   angle = acos(sum1 / (sqrt(sum2) * sqrt(sum3)));
-   DbgLv(1) << "angle between two vectors: " << angle << "sum1=" << sum1 << "sum2=" << sum2 << "sum3=" << sum3;
+   sum1         = ( sum1 != 0.0 ) ? sum1 : 1e-20;
+   sum2         = ( sum2 != 0.0 ) ? sum2 : 1e-20;
+   angle        = acos( sum1 / ( sqrt( sum2 ) * sqrt( sum3 ) ) );
+DbgLv(1)<<"angle between two vectors: " << angle  << "sum1="<< sum1 <<"sum2="<< sum2 << "sum3=" <<  sum3;
    return angle;
 }
 

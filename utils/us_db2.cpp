@@ -4,11 +4,12 @@
 #include "errmsg.h"
 #include "mysqld_error.h"
 #endif
-#include "us_settings.h"
 #include "us_crypto.h"
-#include "us_gzip.h"
+#include "us_settings.h"
 #include "us_util.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 
 #define CIPHER \
@@ -36,6 +37,20 @@
 "AES128-SHA256:" \
 "AES256-SHA:" \
 "AES128-SHA"
+
+#if !defined( NO_DB ) && defined( LIBMARIADB ) && !defined( Q_OS_WIN )
+// Connector/C's dialog plugin, which PAM accounts use, asks for anything the
+// stored password did not satisfy -- a refused password, a second factor --
+// by prompting on the controlling terminal. It calls this function instead
+// when the application exports one. UltraScan never answers such a prompt:
+// a desktop has nobody at that terminal and a headless run would wait on it,
+// so returning nothing fails the login at once. Windows looks only in the
+// executable, so this does not reach it there.
+extern "C" __attribute__( ( visibility( "default" ) ) ) char* mariadb_auth_dialog( MYSQL*, int, const char*, char*, int )
+{
+   return nullptr;
+}
+#endif
 
 US_DB2::US_DB2()
 {
@@ -222,6 +237,18 @@ bool US_DB2::connect( const QString& masterPW, QString& err )
        return false;
    }
 
+   // Without the master password the stored passwords cannot be decrypted,
+   // and an empty login would only be refused by the server -- or, for an
+   // account that authenticates through PAM, be asked for again on the
+   // terminal, which a headless run never answers.
+   if ( masterPW.isEmpty() )
+   {
+      db_errno = NOT_CONNECTED;
+      error    = QObject::tr( "US_DB2 error: the master password was not entered" );
+      err      = error;
+      return false;
+   }
+
    QString user     = defaultDB.at( 1 );
    QString dbname   = defaultDB.at( 2 );
    QString host     = defaultDB.at( 3 );
@@ -243,7 +270,6 @@ bool US_DB2::connect( const QString& masterPW, QString& err )
       //   for any stored procedure that returns result sets.
       QString uhost  = host.section( ":", 0, 0 ).simplified();
       int     uport  = host.section( ":", 1, 1 ).simplified().toInt();
-//qDebug() << "DB: connect uport" << uport << "uhost" << uhost;
 
       connected = mysql_real_connect(
                   db,
@@ -1035,7 +1061,6 @@ int US_DB2::writeBlobToDB( const QString& filename,
    row      = mysql_fetch_row( result );
    db_errno = atoi( row[ 0 ] );
 
-//qDebug() << "Debug " << lastDebug();
    mysql_free_result( result );
    result = NULL;
 
@@ -1224,64 +1249,6 @@ unsigned long US_DB2::mysqlEscapeString( QByteArray& to, QByteArray& from, unsig
 #endif
 
 #ifdef NO_DB
-int US_DB2::writeAucToDB( const QString&, int ) { return 0; }
-#else
-int US_DB2::writeAucToDB( const QString& filename, int tableID ) 
-{
-   // First compress th file
-   US_Gzip gz;
-   int     retCode = gz.gzip( filename );
-   
-   QString fn = filename;
-
-   if ( retCode == 0 )
-   {  
-      fn  += ".gz";  // gzip renames the file
-      retCode = writeBlobToDB( fn, "upload_aucData", tableID );
-
-      // Now uncompress the file
-      gz.gzip( fn );
-   }
-
-   return retCode;
-}
-#endif
-
-#ifdef NO_DB
-int US_DB2::readAucFromDB( const QString&, int ) { return 0; }
-#else
-int US_DB2::readAucFromDB( const QString& filename, int tableID ) 
-{
-   QString fn = filename + ".gz";
-
-   int retCode = readBlobFromDB( fn, "download_aucData", tableID );
-
-   if ( retCode == OK )
-   {
-      // Check to see if it is a gzipped file
-      char  buf[ 2 ];
-      QFile t( fn );
-      t.open( QIODevice::ReadOnly );
-      t.peek( buf, 2 );
-      t.close();
-
-      // Look for gzip magic number
-      if ( buf[ 0 ] == '\037'  &&  buf[ 1 ] == '\213' )
-      {
-         US_Gzip gz;
-         retCode = gz.gunzip( fn );
-      }
-      else // not a gz file, jsut rename it
-      {
-         QFile::rename( fn, filename ); 
-      }
-   }
-
-   return retCode;
-}
-#endif
-
-#ifdef NO_DB
 bool US_DB2::configure_ssl( QString& err )
 {
    error = "";
@@ -1294,13 +1261,26 @@ bool US_DB2::configure_ssl( QString& err )
    int success = -1;
    error = "";
    err = error;
+#if defined( LIBMARIADB )
+   // Connector/C fails a CA file it cannot load with whatever error OpenSSL
+   // queued first, usually "no cipher match", so name the file here instead.
+   const QFileInfo ca( caFile );
+   if ( !ca.isFile() || !ca.isReadable() )
+   {
+      error = QString( "TLS CA file not found or unreadable: " ) + caFile;
+      err   = error;
+      return false;
+   }
+#endif
    // Set connection to use ssl encryption.
    // No client certificate is sent.  No database account requires one, and a
    // server whose TLS library refuses SHA-1 certificate signatures rejected the
    // handshake when the shared one formerly in etc/mysql was sent.  TLS stays
    // on: libmariadb enables it when a CA file is set, libmysql through
    // MYSQL_OPT_SSL_MODE below.
-   success = mysql_options( db, MYSQL_OPT_SSL_CA, caFile.toLatin1().constData() );
+   // In the file system's encoding, so a path with non-ASCII characters
+   // reaches the connector intact.
+   success = mysql_options( db, MYSQL_OPT_SSL_CA, QFile::encodeName( caFile ).constData() );
    if ( success != 0 ) {
       error = QString( "Error setting SSL CA file: " ) + caFile;
       err = error;

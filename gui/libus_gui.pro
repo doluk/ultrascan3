@@ -1,9 +1,7 @@
 include ( ../library.pri )
 
 QT            += opengl
-greaterThan( QT_VERSION, 4.99 ) {
 QT            += printsupport
-}
 
 unix:   TARGET = us_gui
 macx:   LIBS  += -L../lib -lus_utils
@@ -52,12 +50,16 @@ HEADERS      = \
                us_license.h             \
                us_load_auc.h            \
                us_loadable_noise.h      \
+               us_auto_noise.h          \
+               us_distrib_stick.h          \
                us_minimize.h            \
                us_model_gui.h           \
                us_model_loader.h        \
                us_mwl_data.h            \
                us_new_spectrum.h        \
                us_noise_loader.h        \
+               us_db_provider.h         \
+               us_notify.h              \
                us_passwd.h              \
                us_plot.h                \
                us_plot3d.h              \
@@ -119,12 +121,16 @@ SOURCES      = \
                us_license.cpp             \
                us_load_auc.cpp            \
                us_loadable_noise.cpp      \
+               us_auto_noise.cpp          \
+               us_distrib_stick.cpp          \
                us_minimize.cpp            \
                us_model_gui.cpp           \
                us_model_loader.cpp        \
                us_mwl_data.cpp            \
                us_new_spectrum.cpp        \
                us_noise_loader.cpp        \
+               us_db_provider.cpp         \
+               us_notify.cpp              \
                us_passwd.cpp              \
                us_plot.cpp                \
                us_plot3d.cpp              \

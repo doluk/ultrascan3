@@ -10,7 +10,10 @@
 #include <QRandomGenerator>
 #include <QTextStream>
 
+#include "us_credential_source.h"
+#include "us_session.h"
 #include "us_sim_cli.h"
+#include "us_util.h"
 
 //! \brief Use Qt's offscreen platform when no window will be shown, so
 //! headless runs need no display.
@@ -57,6 +60,31 @@ inline bool parseSimCli( US_SimCli::Tool tool, US_SimCliArgs& args, int& exit_co
    }
    QTextStream( exit_code == 0 ? stdout : stderr ) << output << Qt::endl;
    return true;
+}
+
+//! \brief Apply the optional GUID seed before creating simulator inputs.
+inline void useSimulatorGuidSeed( const US_SimCliArgs& args )
+{
+   if ( !args.guid_seed.isEmpty() )
+   {
+      US_Util::setGuidSource( QSharedPointer<US_GuidSource>( new US_SeededGuidSource( args.guid_seed ) ) );
+   }
+}
+
+//! \brief Configure the password sources for a headless simulator with database inputs.
+//! US_MASTER_PASSWORD is taken out of this process's environment on every
+//! run, whether or not the run needs it, so programs this one starts never
+//! inherit it.
+inline void useHeadlessCredentials( const US_SimCliArgs& args )
+{
+   const QSharedPointer<US_CredentialSource> environment( new US_EnvironmentCredentialSource( "US_MASTER_PASSWORD" ) );
+   if ( !args.errors_cl || args.no_db )
+   {
+      return;
+   }
+   US_Session& session = US_Session::instance();
+   session.keepUnlockInProcess();
+   session.setPromptSources( { environment, QSharedPointer<US_CredentialSource>( new US_TerminalCredentialSource ) } );
 }
 
 //! \brief Give a started run without --noise-seed a fresh seed, and print it.
