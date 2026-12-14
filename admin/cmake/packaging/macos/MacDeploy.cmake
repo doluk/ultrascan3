@@ -7,7 +7,6 @@
 #     bin/           us.app, us_helpdaemon.app, Assistant.app, manual.qhc, ...
 #     etc/           editable config data
 #     frameworks/    Qt frameworks + UltraScan dylibs
-#     lib/           (reserved)
 #     plugins/       Qt plugins (platforms, sqldrivers, …)
 #     somo/
 #     license.txt
@@ -18,6 +17,7 @@
 #   MACDEPLOYQT         - Path to macdeployqt executable
 #   ASSISTANT_APP       - Path to Qt Assistant.app (optional)
 #   QCH_DIR             - Directory containing manual.qch / manual.qhc
+#   APP_PROGRAM_MANIFEST - Generated manifest of required APP target outputs
 #   BIN_DIR             - Build-tree bin/ containing us.app, us_* binaries
 #   LIB_DIR             - Build-tree lib/ containing libusutils / libusGui dylibs
 #   ETC_SOURCE_DIR      - Source etc/ directory
@@ -46,44 +46,22 @@ endif()
 set(S_BIN  "${STAGE_DIR}/bin")
 set(S_FW   "${STAGE_DIR}/frameworks")
 set(S_PLUG "${STAGE_DIR}/plugins")
-set(S_LIB  "${STAGE_DIR}/lib")
 set(S_ETC  "${STAGE_DIR}/etc")
 set(S_SOMO "${STAGE_DIR}/somo")
+
+# Always start with a clean stage, including standalone script invocations.
+if(EXISTS "${STAGE_DIR}")
+    file(REMOVE_RECURSE "${STAGE_DIR}")
+endif()
 
 file(MAKE_DIRECTORY "${S_BIN}")
 file(MAKE_DIRECTORY "${S_FW}")
 file(MAKE_DIRECTORY "${S_PLUG}")
-file(MAKE_DIRECTORY "${S_LIB}")
 
 # =========================================================================
-# 1) Copy us.app bundle into bin/
+# 1) Copy declared core APP executables and bundles into bin/
 # =========================================================================
-if(EXISTS "${BIN_DIR}/us.app")
-    message(STATUS "Copying us.app → ${S_BIN}/")
-    file(COPY "${BIN_DIR}/us.app" DESTINATION "${S_BIN}")
-else()
-    message(FATAL_ERROR "us.app not found in ${BIN_DIR}")
-endif()
-
-# =========================================================================
-# 2) Copy companion us_* programs as .app bundles into bin/
-#    On macOS with MACOSX_BUNDLE, each is built as us_foo.app.
-#    Non-bundle executables are copied as bare binaries.
-# =========================================================================
-file(GLOB extra_items "${BIN_DIR}/us_*")
-foreach(item ${extra_items})
-    get_filename_component(item_name "${item}" NAME)
-    if(IS_DIRECTORY "${item}" AND item_name MATCHES "\\.app$")
-        message(STATUS "  Copying bundle: ${item_name}")
-        file(COPY "${item}" DESTINATION "${S_BIN}")
-    elseif(NOT IS_DIRECTORY "${item}")
-        message(STATUS "  Copying program: ${item_name}")
-        file(COPY "${item}" DESTINATION "${S_BIN}"
-             FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
-                              GROUP_READ GROUP_EXECUTE
-                              WORLD_READ WORLD_EXECUTE)
-    endif()
-endforeach()
+include("${CMAKE_CURRENT_LIST_DIR}/../StageAppPrograms.cmake")
 
 # =========================================================================
 # 2.5) packaging: wrap all bare us_* executables into .app bundles
@@ -732,17 +710,20 @@ endif()
 #      SoMo apps are self-contained bundles and rely on the somo_appnames fixup
 #      (already applied by makesomo.sh).  No additional rpath patching needed here.
 # =========================================================================
+# Do not reimport stale core APP outputs from the legacy source bin directory.
 if(SOMO_BIN_DIR AND EXISTS "${SOMO_BIN_DIR}")
     message(STATUS "Staging SoMo binaries from ${SOMO_BIN_DIR} → bin/")
     # Copy .app bundles
-    file(GLOB _somo_apps "${SOMO_BIN_DIR}/*.app")
+    file(GLOB _somo_apps "${SOMO_BIN_DIR}/us3_*.app" "${SOMO_BIN_DIR}/us_somo*.app"
+        "${SOMO_BIN_DIR}/us_admin.app" "${SOMO_BIN_DIR}/us_saxs_cmds_t.app")
     foreach(_app ${_somo_apps})
         get_filename_component(_app_name "${_app}" NAME)
         message(STATUS "  SoMo bundle: ${_app_name}")
         file(COPY "${_app}" DESTINATION "${S_BIN}")
     endforeach()
     # Copy bare executables (non-directories)
-    file(GLOB _somo_bins "${SOMO_BIN_DIR}/*")
+    file(GLOB _somo_bins "${SOMO_BIN_DIR}/us3_*" "${SOMO_BIN_DIR}/us_somo*"
+        "${SOMO_BIN_DIR}/us_admin" "${SOMO_BIN_DIR}/us_saxs_cmds_t")
     foreach(_bin ${_somo_bins})
         if(NOT IS_DIRECTORY "${_bin}")
             get_filename_component(_bin_name "${_bin}" NAME)
@@ -773,6 +754,37 @@ else()
 endif()
 
 # =========================================================================
+# 11c) Fetch and stage rasmol (used by SoMo's PDB/molecule viewer)
+#
+#      Uses the statically-linked, X11-less SDL3 build of rasmol from
+#      https://github.com/ehb54/rasmol (somo-modernize branch). This has no
+#      XQuartz/X11 runtime dependency, unlike the legacy X11 rasmol that
+#      previously required XQuartz on macOS (see pkg/macos/preinstall).
+#      Best-effort: a network failure here does not fail the packaging build,
+#      it just leaves the SoMo molecule-viewer feature unavailable.
+# =========================================================================
+set(_rasmol_base_url "https://raw.githubusercontent.com/ehb54/rasmol/somo-modernize/binaries/macos-universal")
+message(STATUS "Fetching rasmol (macos-universal) → bin/")
+file(DOWNLOAD "${_rasmol_base_url}/rasmol" "${S_BIN}/rasmol"
+     STATUS _rasmol_dl_status)
+list(GET _rasmol_dl_status 0 _rasmol_dl_code)
+if(_rasmol_dl_code EQUAL 0)
+    file(DOWNLOAD "${_rasmol_base_url}/rasmol.hlp" "${S_BIN}/rasmol.hlp" STATUS _rasmol_hlp_status)
+    file(CHMOD "${S_BIN}/rasmol"
+         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                      GROUP_READ GROUP_EXECUTE
+                      WORLD_READ WORLD_EXECUTE)
+    list(GET _rasmol_hlp_status 0 _rasmol_hlp_code)
+    if(NOT _rasmol_hlp_code EQUAL 0)
+        message(WARNING "Failed to download rasmol.hlp — rasmol help will be unavailable")
+    endif()
+else()
+    list(GET _rasmol_dl_status 1 _rasmol_dl_msg)
+    message(WARNING "Failed to download rasmol (${_rasmol_dl_msg}) — SoMo molecule viewer will be unavailable")
+    file(REMOVE "${S_BIN}/rasmol")
+endif()
+
+# =========================================================================
 # 12) Copy license.txt
 # =========================================================================
 if(LICENSE_FILE AND EXISTS "${LICENSE_FILE}")
@@ -783,6 +795,11 @@ if(LICENSE_FILE AND EXISTS "${LICENSE_FILE}")
     if(NOT "${lic_name}" STREQUAL "license.txt")
         file(RENAME "${STAGE_DIR}/${lic_name}" "${STAGE_DIR}/license.txt")
     endif()
+endif()
+
+if(VERSION_FILE AND EXISTS "${VERSION_FILE}")
+    message(STATUS "Copying VERSION")
+    file(COPY "${VERSION_FILE}" DESTINATION "${STAGE_DIR}")
 endif()
 
 # =========================================================================
@@ -952,3 +969,5 @@ message(STATUS "  frameworks/ - Qt frameworks and UltraScan libraries")
 message(STATUS "  plugins/    - Qt plugins")
 message(STATUS "  etc/        - Configuration data")
 message(STATUS "  somo/       - SOMO data")
+
+include("${CMAKE_CURRENT_LIST_DIR}/../ValidateAppHelp.cmake")

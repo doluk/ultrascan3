@@ -4,6 +4,9 @@ include(../../local.pri)
 # Not a gui program
 
 CONFIG      += $${DEBUGORRELEASE} qt thread warn
+# The CMake builds require C++17 too; without this qmake uses the compiler's
+# default, which is C++14 for MSVC.
+CONFIG      += c++17
 TEMPLATE     = app
 QT          -= gui
 QT          += network
@@ -30,9 +33,15 @@ SOURCES      += us_mpi_analysis.cpp  \
                 pcsa_worker.cpp      \
                 parallel_masters.cpp \
                 pmasters_compjob.cpp \
-                us_mpi_parse.cpp
+                us_mpi_parse.cpp     \
+                us_mpi_jobconfig.cpp \
+                us_mpi_sim_cache.cpp \
+                us_mpi_memlimit.cpp
 
-HEADERS      += us_mpi_analysis.h
+HEADERS      += us_mpi_analysis.h \
+                us_mpi_jobconfig.h \
+                us_mpi_sim_cache.h \
+                us_mpi_memlimit.h
 
 INCLUDEPATH  += ../../utils /usr/include/mysql
 DEPENDPATH   += ../../utils

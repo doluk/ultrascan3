@@ -41,7 +41,7 @@ US_Intensity::US_Intensity(
 
    QPushButton* pb_close = us_pushbutton( tr( "Close" ) );
    pb_close->setFixedWidth( 100 );
-   connect( pb_close, SIGNAL( clicked() ), SLOT( close() ) );
+   connect( pb_close, &QAbstractButton::clicked, this, &QWidget::close );
    buttons->insertStretch( 0, 10 );
 	QLabel* lbl_average = us_label( tr( "Average Intensity (counts):" ), -1 );
 	buttons->addWidget( lbl_average );
@@ -71,8 +71,7 @@ US_Intensity::US_Intensity(
 
    int status = US_GuiUtil::save_plot( filename, data_plot );
    if ( status != 0 )
-      qDebug() << filename << "plot not saved";
-
+      qWarning() << filename << "plot not saved";
 }
 
 void US_Intensity::draw_plot( const QVector< double >& scanData,

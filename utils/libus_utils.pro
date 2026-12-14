@@ -21,25 +21,31 @@ win32 {
 # progressed to a point where us_femglobal can be removed
 
 HEADERS      = us_ana_profile.h   \
+               us_ana_profile_loader.h \
                us_analyte.h       \
                us_archive.h       \
                us_astfem_math.h   \
                us_astfem_rsa.h    \
+               us_thread_worker.h \
+               us_sim_residuals.h \
+               us_model_simulation.h \
+               us_report_text.h \
                us_buffer.h        \
                us_cfa_data.h      \
                us_constants.h     \
                us_convert.h       \
                us_convertio.h     \
                us_crc.h           \
+               us_credential_source.h \
                us_csv_data.h      \
                us_dataIO.h        \
                us_datafiles.h     \
                us_db2.h           \
+               us_debug_text.h    \
                us_dmga_constr.h   \
                us_eprofile.h      \
                us_experiment.h  \
                us_global.h        \
-               us_gzip.h          \
                us_hardware.h      \
                us_hydrosim.h      \
                us_http_post.h     \
@@ -61,15 +67,22 @@ HEADERS      = us_ana_profile.h   \
                us_report_gmp.h    \
                us_rotor.h         \
                us_run_protocol.h  \
+               us_session.h       \
                us_settings.h      \
+               us_sim_cli.h       \
+               us_sim_inputs.h    \
+               us_sim_optics.h    \
+               us_sim_record.h    \
+               us_sim_schedule.h  \
+               us_sim_species.h   \
                us_simparms.h      \
+               us_sim_cache.h     \
                us_solute.h        \
                us_solution.h      \
                us_solution_vals.h \
                us_solve_sim.h     \
                us_stats_engine.h  \
                us_stiffbase.h     \
-               us_tar.h           \
                us_time_state.h    \
                us_timer.h         \
                us_geturl.h        \
@@ -77,28 +90,34 @@ HEADERS      = us_ana_profile.h   \
                us_vector.h        \
                us_xpn_data.h      \
                us_zsolute.h       \
-               us_utils_qt.h
-
+               us_utils_qt.h      
+         
 SOURCES      = us_ana_profile.cpp   \
+               us_ana_profile_loader.cpp \
                us_analyte.cpp       \
                us_archive.cpp       \
                us_astfem_math.cpp   \
                us_astfem_rsa.cpp    \
+               us_thread_worker.cpp \
+               us_sim_residuals.cpp \
+               us_model_simulation.cpp \
+               us_report_text.cpp \
                us_buffer.cpp        \
                us_cfa_data.cpp      \
                us_constants.cpp     \
                us_convert.cpp       \
                us_convertio.cpp     \
                us_crc.cpp           \
+               us_credential_source.cpp \
                us_csv_data.cpp      \
                us_dataIO.cpp        \
                us_datafiles.cpp     \
                us_db2.cpp           \
+               us_debug_text.cpp    \
                us_dmga_constr.cpp   \
                us_eprofile.cpp      \
                us_experiment.cpp  \
                us_global.cpp        \
-               us_gzip.cpp          \
                us_hardware.cpp      \
                us_http_post.cpp     \
                us_hydrosim.cpp      \
@@ -120,15 +139,22 @@ SOURCES      = us_ana_profile.cpp   \
                us_report_gmp.cpp    \
                us_rotor.cpp         \
                us_run_protocol.cpp  \
+               us_session.cpp       \
                us_settings.cpp      \
+               us_sim_cli.cpp       \
+               us_sim_inputs.cpp    \
+               us_sim_optics.cpp    \
+               us_sim_record.cpp    \
+               us_sim_schedule.cpp  \
+               us_sim_species.cpp   \
                us_simparms.cpp      \
+               us_sim_cache.cpp     \
                us_solute.cpp        \
                us_solution.cpp      \
                us_solution_vals.cpp \
                us_solve_sim.cpp     \
                us_stats_engine.cpp  \
                us_stiffbase.cpp     \
-               us_tar.cpp           \
                us_time_state.cpp    \
                us_timer.cpp         \
                us_geturl.cpp        \
@@ -136,6 +162,10 @@ SOURCES      = us_ana_profile.cpp   \
                us_vector.cpp        \
                us_xpn_data.cpp      \
                us_zsolute.cpp
+
+# The calculations shared by the programs (namespace US_Calc, QtCore only)
+HEADERS      += $$files(us_calc_*.h)
+SOURCES      += $$files(us_calc_*.cpp)
 
 # Only include us_crypto when not on a supercomputer
 
@@ -148,3 +178,9 @@ contains( DEFINES, NO_DB ) {
    INCLUDE      += -I$${MPIPATH}/include
 }
 
+!isEmpty( US3_DEFAULT_DEBUG_TEXT ) {
+   # qmake splits whitespace-separated tokens into separate DEFINES; use
+   # comma-separated key=value entries without spaces here, or place
+   # space-separated entries in etc/us3_debug_defaults instead.
+   DEFINES      += US3_DEFAULT_DEBUG_TEXT=$$US3_DEFAULT_DEBUG_TEXT
+}

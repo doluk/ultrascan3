@@ -41,8 +41,8 @@ US_SequenceEditor::US_SequenceEditor( const QString& sequence )
    main->addWidget( pb_cancel, 5, 0 );
    main->addWidget( pb_accept, 5, 1 );
 
-   connect( pb_cancel, SIGNAL( clicked() ), SLOT( close() ) );
-   connect( pb_accept, SIGNAL( clicked() ), SLOT( accept() ) );
+   connect( pb_cancel, &QAbstractButton::clicked, this, &QWidget::close );
+   connect( pb_accept, &QAbstractButton::clicked, this, &US_SequenceEditor::accept );
 
    QFontMetrics fm( font );
    resize( fm.horizontalAdvance( 'W' ) * 80, fm.height() * 20 );
@@ -115,22 +115,50 @@ US_AnalyteMgrSelect::US_AnalyteMgrSelect( int *invID, int *select_db_disk,
    QGridLayout* gfbox   = us_checkbox( tr( "Gradient-Forming" ), ck_gradform );
 
    le_search            = us_lineedit();
+   le_search->setAccessibleName( tr( "Search" ) );
+   lb_search->setBuddy( le_search );
    le_molecwt           = us_lineedit( "", -1, true );
+   le_molecwt->setAccessibleName( tr( "Molecular Weight" ) );
+   lb_molecwt->setBuddy( le_molecwt );
    le_vbar20            = us_lineedit( "", -1, true );
+   le_vbar20->setAccessibleName( tr( "VBar" ) );
+   lb_vbar20->setBuddy( le_vbar20 );
    le_residue           = us_lineedit( "", -1, true );
+   le_residue->setAccessibleName( tr( "Residue Count" ) );
+   lb_residue->setBuddy( le_residue );
    le_e280              = us_lineedit( "", -1, true );
+   le_e280->setAccessibleName( tr( "E280" ) );
+   lb_e280->setBuddy( le_e280 );
    le_strand            = us_lineedit( tr( "Double Stranded" ), -1, true );
+   le_strand->setAccessibleName( tr( "Strand" ) );
+   lb_strand->setBuddy( le_strand );
    le_3prime            = us_lineedit( tr( "Hydroxyl" ),        -1, true );
+   le_3prime->setAccessibleName( tr( "Three Prime" ) );
+   lb_3prime->setBuddy( le_3prime );
    le_5prime            = us_lineedit( tr( "Phospate" ),        -1, true );
+   le_5prime->setAccessibleName( tr( "Five Prime" ) );
+   lb_5prime->setBuddy( le_5prime );
    le_sodium            = us_lineedit( "1.00", -1, true );
+   le_sodium->setAccessibleName( tr( "Sodium, Na+" ) );
+   lb_sodium->setBuddy( le_sodium );
    le_potassium         = us_lineedit( "0.00", -1, true );
+   le_potassium->setAccessibleName( tr( "Potassium, K+" ) );
+   lb_potassium->setBuddy( le_potassium );
    le_lithium           = us_lineedit( "0.34", -1, true );
+   le_lithium->setAccessibleName( tr( "Lithium, Li+" ) );
+   lb_lithium->setBuddy( le_lithium );
    le_magnesium         = us_lineedit( "0.00", -1, true );
+   le_magnesium->setAccessibleName( tr( "Magnesium, Mg+" ) );
+   lb_magnesium->setBuddy( le_magnesium );
    le_calcium           = us_lineedit( "0.00", -1, true );
+   le_calcium->setAccessibleName( tr( "Calcium, Ca+" ) );
+   lb_calcium->setBuddy( le_calcium );
 
    lw_analyte_list      = us_listwidget();
+   lw_analyte_list->setAccessibleName( tr( "Analytes" ) );
    lw_analyte_list->setSelectionMode( QAbstractItemView::ExtendedSelection );
    te_analyte_smry      = us_textedit();
+   te_analyte_smry->setAccessibleName( tr( "Analyte Summary" ) );
    te_analyte_smry->setTextColor( Qt::blue );
    te_analyte_smry->setFont( QFont( US_Widgets::fixedFont().family(),
                                     US_GuiSettings::fontSize() ) );
@@ -190,27 +218,23 @@ US_AnalyteMgrSelect::US_AnalyteMgrSelect( int *invID, int *select_db_disk,
    
    for ( int ii = 0; ii < 12; ii++ )  main->setColumnStretch( ii, 99 );
    for ( int ii = 0; ii < 12; ii++ )  main->setRowStretch( ii, 99 );
-
-   connect( typeButtons,     SIGNAL( buttonClicked   ( int )       ),
-            this,            SLOT  ( set_analyte_type( int )       ) );
-   connect( le_search,       SIGNAL( textChanged( const QString& ) ),
-            this,            SLOT  ( search     ( const QString& ) ) );
-   connect( pb_cancel,       SIGNAL( clicked() ),
-            this,            SLOT  ( reject()  ) );
-   connect( pb_accept,       SIGNAL( clicked()        ),
-            this,            SLOT  ( accept_analyte() ) );
-   connect( pb_info,         SIGNAL( clicked()        ),
-            this,            SLOT  ( info_analyte()   ) );
-   connect( pb_help,         SIGNAL( clicked() ),
-            this,            SLOT  ( help()    ) );
-   connect( lw_analyte_list, SIGNAL( itemSelectionChanged() ),
-            this,            SLOT  ( select_analyte()        ) );
-   connect( pb_spectrum,     SIGNAL( clicked()  ),
-            this,            SLOT  ( spectrum() ) );
-   connect( pb_sequence,     SIGNAL( clicked()  ),
-            this,            SLOT  ( sequence() ) );
-   connect( pb_delete,       SIGNAL( clicked()        ),
-            this,            SLOT  ( delete_analyte() ) );
+   connect( typeButtons, &QButtonGroup::idClicked, this, &US_AnalyteMgrSelect::set_analyte_type);
+   connect( le_search, &QLineEdit::textChanged, this, &US_AnalyteMgrSelect::search );
+   connect( pb_cancel,       &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::reject );
+   connect( pb_accept,       &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::accept_analyte );
+   connect( pb_info,         &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::info_analyte );
+   connect( pb_help,         &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::help );
+   connect( lw_analyte_list, &QListWidget::itemSelectionChanged, this, qOverload<>(&US_AnalyteMgrSelect::select_analyte) );
+   connect( pb_spectrum,     &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::spectrum );
+   connect( pb_sequence,     &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::sequence );
+   connect( pb_delete,       &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSelect::delete_analyte );
 
    init_analyte();
    set_analyte_type( 0 );
@@ -218,7 +242,8 @@ US_AnalyteMgrSelect::US_AnalyteMgrSelect( int *invID, int *select_db_disk,
 
 void US_AnalyteMgrSelect::select_analyte()
 {
-   if ( lw_analyte_list->currentRow() < 0 )
+   // A row without a record (none selected, or the empty-list placeholder)
+   if ( lw_analyte_list->currentRow() < 0 || lw_analyte_list->currentRow() >= analyte_metadata.size() )
    {
 DbgLv(1) << "AnaS:  selana: ROW<0";
       reset();
@@ -235,31 +260,49 @@ DbgLv(1) << "AnaS:  aAcc : nsel" << nsel;
    {
       QListWidgetItem *item = lw_analyte_list->currentItem();
 
-      select_analyte( item );
-
-      ms_analytes << *analyte;
+      if ( select_analyte( item ) )
+      {
+         ms_analytes << *analyte;
+      }
    }
    else if ( nsel > 1 )
    {
-
       for ( int ii = 0; ii < nsel; ii++ )
       {
 DbgLv(1) << "AnaS:  aAcc :   ii" << ii;
          QListWidgetItem* item = selItems[ ii ];
 
-         select_analyte( item );
-
-         ms_analytes << *analyte;
+         if ( select_analyte( item ) )
+         {
+            ms_analytes << *analyte;
+         }
+         else
+         { // Never accept part of a multiple selection. Stop at the failure so
+            // a later analyte that loads cannot replace its message or turn
+            // the actions back on.
+            ms_analytes.clear();
+            break;
+         }
       }
    }
 }
 
 // Select the analyte for the currently selected list item
-void US_AnalyteMgrSelect::select_analyte( QListWidgetItem *tmp_item )
+bool US_AnalyteMgrSelect::select_analyte( QListWidgetItem* tmp_item )
 {
    QListWidgetItem *item = tmp_item;
-   if ( from_db )  read_from_db  ( item );
-   else            read_from_disk( item );
+   const int        row  = lw_analyte_list->row( item );
+   if ( row < 0 || row >= analyte_metadata.size() )
+   {
+      reset();
+      return false;
+   }
+   const bool loaded = from_db ? read_from_db( item ) : read_from_disk( item );
+
+   if ( !loaded )
+   {
+      return false;
+   }
 DbgLv(1) << "AnaS:   ana-descr " << analyte->description;
 DbgLv(1) << "AnaS:   ana-type  " << analyte->type;
 DbgLv(1) << "AnaS:   ana-mw    " << analyte->mw;
@@ -349,34 +392,59 @@ DbgLv(1) << "AnaS:   ana-extsiz" << analyte->extinction.keys().size();
    pb_info    ->setEnabled ( true );
    pb_spectrum->setEnabled ( true );
    pb_sequence->setEnabled ( true );
+   return true;
+}
+
+// A failed load keeps the previously loaded analyte. Its actions are disabled
+// because they would act on that analyte while another list entry is selected.
+void US_AnalyteMgrSelect::show_load_failure( const QString& message )
+{
+   pb_accept->setEnabled( false );
+   pb_delete->setEnabled( false );
+   pb_info->setEnabled( false );
+   pb_spectrum->setEnabled( false );
+   pb_sequence->setEnabled( false );
+
+   te_analyte_smry->setText( tr( "The selected analyte could not be loaded:\n%1" ).arg( message ) );
 }
 
 // Read analyte information from the local disk
-void US_AnalyteMgrSelect::read_from_disk( QListWidgetItem* item )
+bool US_AnalyteMgrSelect::read_from_disk( QListWidgetItem* item )
 {
    int row = lw_analyte_list->row( item );
    int ana = analyte_metadata[ row ].index;
-DbgLv(1) << "row: " << row << " ana: "  << ana;
-   analyte->extinction.clear();
+   DbgLv( 1 ) << "row: " << row << " ana: " << ana;
 
    QString analyGUID = analyte_metadata[ row ].guid;
-DbgLv(1) << "AnaS-rddk-item  row" << row << "anaGUID" << analyGUID;
-   analyte->load( false, analyGUID, NULL );
+   DbgLv( 1 ) << "AnaS-rddk-item  row" << row << "anaGUID" << analyGUID;
+   // The disk reader keeps fields the file omits, so start without a spectrum
+   // and publish only a complete load.
+   US_Analyte candidate( *analyte );
+   candidate.extinction.clear();
+
+   if ( candidate.load( false, analyGUID, NULL ) != US_DB2::OK )
+   {
+      show_load_failure( candidate.message );
+      return false;
+   }
+
+   *analyte = candidate;
+   return true;
 }
 
 // Read analyte information from the database (by analyte list item)
-void US_AnalyteMgrSelect::read_from_db( QListWidgetItem* item )
+bool US_AnalyteMgrSelect::read_from_db( QListWidgetItem* item )
 {
    int row           = lw_analyte_list->row( item );
    QString analyGUID = analyte_metadata[ row ].guid;
-DbgLv(1) << "AnaS-rddb-item  row" << row << "anaGUID" << analyGUID;
-   read_from_db( analyGUID );
+   DbgLv( 1 ) << "AnaS-rddb-item  row" << row << "anaGUID" << analyGUID;
+   return read_from_db( analyGUID );
 }
 
 // Read analyte information from the database (by analyte GUID)
-void US_AnalyteMgrSelect::read_from_db( const QString& analyGUID )
+bool US_AnalyteMgrSelect::read_from_db( const QString& analyGUID )
 {
-DbgLv(1) << "agS: rddb: anaID" << analyGUID;
+   DbgLv( 1 ) << "agS: rddb: anaID" << analyGUID;
    US_Passwd pw;
    US_DB2    db( pw.getPasswd() );
 
@@ -384,12 +452,22 @@ DbgLv(1) << "agS: rddb: anaID" << analyGUID;
    if ( db.lastErrno() != US_DB2::OK )
    {
       connect_error( db.lastError() );
-      return;
+      show_load_failure( db.lastError() );
+      return false;
    }
 
-   analyte->extinction.clear();
-DbgLv(1) << "AnaS-rddb-anid  anaGUID" << analyGUID;
-   analyte->load( true, analyGUID, &db );
+   DbgLv( 1 ) << "AnaS-rddb-anid  anaGUID" << analyGUID;
+   US_Analyte candidate( *analyte );
+   candidate.extinction.clear();
+
+   if ( candidate.load( true, analyGUID, &db ) != US_DB2::OK )
+   {
+      show_load_failure( candidate.message );
+      return false;
+   }
+
+   *analyte = candidate;
+   return true;
 }
 
 // Accept the currently selected analyte
@@ -523,6 +601,14 @@ DbgLv(1) << "agS-search:  *ERROR* ii" << ii << "jj" << jj
       analyte_metadata << info;
 
       lw_analyte_list->addItem( info.description );
+   }
+
+   // Rebuilding the list drops the selection without a selection signal, so
+   // the accept payload and the actions that need a selection must be reset.
+   if ( lw_analyte_list->currentRow() < 0 )
+   {
+      ms_analytes.clear();
+      reset();
    }
 }
 
@@ -943,6 +1029,12 @@ void US_AnalyteMgrSelect::read_analyte( void )
    atype_set          = rb_rna  ->isChecked() ? "RNA"          : atype_set;
    atype_set          = rb_carbo->isChecked() ? "CARBOHYDRATE" : atype_set;
 
+   // Drop the old list and its records first: clearing a list with a selected
+   // row signals a selection, which must not read the records being replaced
+   analyte_metadata.clear();
+   ms_analytes.clear();
+   lw_analyte_list->clear();
+
    filenames   .clear();
    descriptions.clear();
    GUIDs       .clear();
@@ -995,12 +1087,23 @@ void US_AnalyteMgrSelect::read_analyte( void )
    lw_analyte_list->clear();
 
    if ( descriptions.isEmpty() )
-      lw_analyte_list->addItem( "No analyte files found." );
+      show_no_analytes();
    else
    {
       le_search->setReadOnly( false );
       search();
    }
+}
+
+// Show an empty list: the placeholder is not a record, and records listed
+// earlier must not be matched or selected any more
+void US_AnalyteMgrSelect::show_no_analytes( void )
+{
+   analyte_metadata.clear();
+   ms_analytes.clear();
+   lw_analyte_list->addItem( tr( "No analyte files found." ) );
+   lw_analyte_list->item( 0 )->setFlags( Qt::NoItemFlags );
+   reset();
 }
 
 // Read analyte information from the database
@@ -1024,10 +1127,16 @@ DbgLv(1) << "agS-rddb: ==A2==";
    atype_set      = rb_rna  ->isChecked() ? US_Analyte::RNA          : atype_set;
 DbgLv(1) << "agS-rddb: ==A3==";
    atype_set      = rb_carbo->isChecked() ? US_Analyte::CARBOHYDRATE : atype_set;
-DbgLv(1) << "agS-rddb: atype_set" << atype_set;
+   DbgLv( 1 ) << "agS-rddb: atype_set" << atype_set;
+
+   // Drop the old list and its records first: clearing a list with a selected
+   // row signals a selection, which must not read the records being replaced
+   analyte_metadata.clear();
+   ms_analytes.clear();
+   lw_analyte_list->clear();
 
    analyteIDs  .clear();
-DbgLv(1) << "agS-rddb: ==A==";
+   DbgLv( 1 ) << "agS-rddb: ==A==";
    descriptions.clear();
 DbgLv(1) << "agS-rddb: ==B==";
    GUIDs       .clear();
@@ -1080,7 +1189,7 @@ DbgLv(1) << "agS-rddb:     aID descr" << anaID << descr;
 
    if ( descriptions.isEmpty() )
    {
-      lw_analyte_list->addItem( "No analyte files found." );
+      show_no_analytes();
    }
    else
    {
@@ -1397,24 +1506,25 @@ DbgLv(1) << "agN: id dbdk ana" << invID << select_db_disk << tmp_analyte;
    pb_spectrum = us_pushbutton( tr( "Manage Spectrum" ) );
 
    pb_cancel   = us_pushbutton( tr( "Cancel" ) );
-   connect( pb_cancel,   SIGNAL( clicked()     ),
-            this,        SLOT  ( newCanceled() ) );
+   connect( pb_cancel,   &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrNew::newCanceled );
 
    pb_reset   = us_pushbutton( tr( "Reset" ) );
-   connect( pb_reset,   SIGNAL( clicked()     ),
-            this,        SLOT  ( reset() ) );
+   connect( pb_reset,   &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrNew::reset );
    
    //pb_save     = us_pushbutton( tr( "Accept" ), false);
    //connect( pb_save, SIGNAL( clicked() ), SLOT( save() ) );
    
    pb_accept     = us_pushbutton( tr( "Accept" ), false);
-   connect( pb_accept,   SIGNAL( clicked()     ),
-            this,        SLOT  ( newAccepted() ) );
+   connect( pb_accept,   &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrNew::newAccepted );
    
    lb_descrip   = us_label( tr( "Analyte Name:" ) );
    le_descrip   = us_lineedit( "New Analyte", 0, false );
-   connect( le_descrip, SIGNAL( editingFinished   () ), 
-                            SLOT  ( new_description() ) );
+   le_descrip->setAccessibleName( tr( "Analyte Name" ) );
+   lb_descrip->setBuddy( le_descrip );
+   connect( le_descrip, &QLineEdit::editingFinished, this, &US_AnalyteMgrNew::new_description );
 
    // Start Protein widget /////////////////////////////////////////////////
 
@@ -1429,6 +1539,8 @@ DbgLv(1) << "agN: id dbdk ana" << invID << select_db_disk << tmp_analyte;
     protein_info->addWidget( lb_protein_mw, prow, 0 );
 
     le_protein_mw = us_lineedit( "0", 0, false );
+    le_protein_mw->setAccessibleName( tr( "Molecular Weight" ) );
+    lb_protein_mw->setBuddy( le_protein_mw );
     protein_info->addWidget( le_protein_mw, prow, 1 );
 
     QLabel* lb_protein_vbar20 = us_label( 
@@ -1436,8 +1548,9 @@ DbgLv(1) << "agN: id dbdk ana" << invID << select_db_disk << tmp_analyte;
     protein_info->addWidget( lb_protein_vbar20, prow, 2 );
 
     le_protein_vbar20 = us_lineedit(  "0.0000", 0, false );
-    connect( le_protein_vbar20, SIGNAL( textChanged  ( const QString& ) ),
-                                 SLOT  ( value_changed( const QString& ) ) );
+    le_protein_vbar20->setAccessibleName( tr( "VBar at 20C" ) );
+    lb_protein_vbar20->setBuddy( le_protein_vbar20 );
+    connect( le_protein_vbar20, &QLineEdit::textChanged, this, &US_AnalyteMgrNew::value_changed );
     protein_info->addWidget( le_protein_vbar20, prow++, 3 );
 
     signal_tmp = signal;
@@ -1449,15 +1562,16 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
     protein_info->addWidget( lb_protein_temp, prow, 0 );
 
     le_protein_temp = us_lineedit( QString::number( temperature, 'f', 1 ) );
-  
+    le_protein_temp->setAccessibleName( tr( "Temperature" ) );
+    lb_protein_temp->setBuddy( le_protein_temp );
+
     if ( signal_tmp )
     {
        us_setReadOnly( le_protein_temp, true );
     }
     else
     {
-       connect( le_protein_temp, SIGNAL( textChanged ( const QString& ) ), 
-                                 SLOT  ( temp_changed( const QString& ) ) );
+       connect( le_protein_temp, &QLineEdit::textChanged, this, &US_AnalyteMgrNew::temp_changed );
     }
 
     protein_info->addWidget( le_protein_temp, prow, 1 );
@@ -1468,12 +1582,16 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
     protein_info->addWidget( lb_protein_vbar, prow, 2 );
 
     le_protein_vbar = us_lineedit( "0.0000", 0, true );
+    le_protein_vbar->setAccessibleName( tr( "VBar at T" ) );
+    lb_protein_vbar->setBuddy( le_protein_vbar );
     protein_info->addWidget( le_protein_vbar, prow++, 3 );
     
     QLabel* lb_protein_residues = us_label( tr( "Residue count:" ) );
     protein_info->addWidget( lb_protein_residues, prow, 0 );
 
     le_protein_residues = us_lineedit( "0", 0, true );
+    le_protein_residues->setAccessibleName( tr( "Residue Count" ) );
+    lb_protein_residues->setBuddy( le_protein_residues );
     protein_info->addWidget( le_protein_residues, prow, 1 );
       
     QLabel* lb_protein_e280     = us_label(
@@ -1482,8 +1600,10 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
     
     //le_protein_e280 = us_lineedit( "0", 0, true );
     le_protein_e280 = us_lineedit( "0", 0, false );
-    connect( le_protein_e280, SIGNAL( textChanged  ( const QString& ) ),
-	                      SLOT  ( value_changed_e280( const QString& ) ) );
+    le_protein_e280->setAccessibleName( tr( "E280" ) );
+    lb_protein_e280->setBuddy( le_protein_e280 );
+    connect( le_protein_e280, &QLineEdit::textChanged,
+	                      this, &US_AnalyteMgrNew::value_changed_e280 );
 
     protein_info->addWidget( le_protein_e280, prow++, 3 );
     QSpacerItem* spacer1 = new QSpacerItem( 20, 0 );
@@ -1514,10 +1634,10 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    QGridLayout* box2 = us_checkbox( tr( "Complement Only" ), ck_mw_only );
    grid1->addLayout( box1, 0, 0 );
    grid1->addLayout( box2, 1, 0 );
-   connect( ck_stranded, SIGNAL( toggled        ( bool ) ), 
-	    SLOT  ( update_stranded( bool ) ) );
-   connect( ck_mw_only , SIGNAL( toggled        ( bool ) ), 
-	    SLOT  ( update_mw_only ( bool ) ) );
+   connect( ck_stranded, &QAbstractButton::toggled, 
+	    this, &US_AnalyteMgrNew::update_stranded );
+   connect( ck_mw_only , &QAbstractButton::toggled, 
+	    this, &US_AnalyteMgrNew::update_mw_only );
  
    QVBoxLayout* stretch1 = new QVBoxLayout;
    stretch1->addStretch();
@@ -1539,8 +1659,8 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    grid2->addLayout( box3, 0, 0 );
    grid2->addLayout( box4, 0, 1 );
    gb_three_prime->setLayout( grid2 ); 
-   connect( rb_3_hydroxyl, SIGNAL( toggled          ( bool ) ), 
-	    SLOT  ( update_nucleotide( bool ) ) );
+   connect( rb_3_hydroxyl, &QAbstractButton::toggled, 
+	    this, qOverload< bool >( &US_AnalyteMgrNew::update_nucleotide ) );
 
    dna_layout->addWidget( gb_three_prime, 1, 0 );
 
@@ -1558,8 +1678,8 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    grid3->addLayout( box6, 0, 1 );
   
    gb_five_prime->setLayout( grid3 ); 
-   connect( rb_5_hydroxyl, SIGNAL( toggled          ( bool ) ), 
-	    SLOT  ( update_nucleotide( bool ) ) );
+   connect( rb_5_hydroxyl, &QAbstractButton::toggled, 
+	    this, qOverload< bool >( &US_AnalyteMgrNew::update_nucleotide ) );
 
    dna_layout->addWidget( gb_five_prime, 2, 0 );
 
@@ -1572,45 +1692,50 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    ratios->addWidget( lb_sodium, 1, 0 );
 
    ct_sodium = us_counter( 2, 0.0, 1.0, 0.0 );
+   ct_sodium->setAccessibleName( tr( "Sodium, Na+" ) );
    ct_sodium->setSingleStep( 0.01 );
-   connect( ct_sodium, SIGNAL( valueChanged     ( double ) ),
-                        SLOT  ( update_nucleotide( double ) ) );
+   connect( ct_sodium, &QwtCounter::valueChanged,
+                        this, qOverload< double >( &US_AnalyteMgrNew::update_nucleotide ) );
    ratios->addWidget( ct_sodium, 1, 1, 1, 2 );
 
    QLabel* lb_potassium = us_label( tr( "Potassium, K+" ) );
    ratios->addWidget( lb_potassium, 2, 0 );
 
    ct_potassium = us_counter( 2, 0.0, 1.0, 0.0 );
+   ct_potassium->setAccessibleName( tr( "Potassium, K+" ) );
    ct_potassium->setSingleStep( 0.01 );
-   connect( ct_potassium, SIGNAL( valueChanged     ( double ) ),
-	                 SLOT  ( update_nucleotide( double ) ) );
+   connect( ct_potassium, &QwtCounter::valueChanged,
+	                 this, qOverload< double >( &US_AnalyteMgrNew::update_nucleotide ) );
    ratios->addWidget( ct_potassium, 2, 1, 1, 2 );
 
    QLabel* lb_lithium = us_label( tr( "Lithium, Li+" ) );
    ratios->addWidget( lb_lithium, 3, 0 );
 
    ct_lithium = us_counter( 2, 0.0, 1.0, 0.0 );
+   ct_lithium->setAccessibleName( tr( "Lithium, Li+" ) );
    ct_lithium->setSingleStep( 0.01 );
-   connect( ct_lithium, SIGNAL( valueChanged     ( double ) ),
-                         SLOT  ( update_nucleotide( double ) ) );
+   connect( ct_lithium, &QwtCounter::valueChanged,
+                         this, qOverload< double >( &US_AnalyteMgrNew::update_nucleotide ) );
    ratios->addWidget( ct_lithium, 3, 1, 1, 2 );
 
    QLabel* lb_magnesium = us_label( tr( "Magnesium, Mg+" ) );
    ratios->addWidget( lb_magnesium, 4, 0 );
 
    ct_magnesium = us_counter( 2, 0.0, 1.0, 0.0 );
+   ct_magnesium->setAccessibleName( tr( "Magnesium, Mg+" ) );
    ct_magnesium->setSingleStep( 0.01 );
-   connect( ct_magnesium, SIGNAL( valueChanged     ( double ) ),
-                           SLOT  ( update_nucleotide( double ) ) );
+   connect( ct_magnesium, &QwtCounter::valueChanged,
+                           this, qOverload< double >( &US_AnalyteMgrNew::update_nucleotide ) );
    ratios->addWidget( ct_magnesium, 4, 1, 1, 2 );
 
    QLabel* lb_calcium = us_label( tr( "Calcium, Ca+" ) );
    ratios->addWidget( lb_calcium, 5, 0 );
 
    ct_calcium = us_counter( 2, 0.0, 1.0, 0.0 );
+   ct_calcium->setAccessibleName( tr( "Calcium, Ca+" ) );
    ct_calcium->setSingleStep( 0.01 );
-   connect( ct_calcium, SIGNAL( valueChanged     ( double ) ),
-                         SLOT  ( update_nucleotide( double ) ) );
+   connect( ct_calcium, &QwtCounter::valueChanged,
+                         this, qOverload< double >( &US_AnalyteMgrNew::update_nucleotide ) );
    ratios->addWidget( ct_calcium, 5, 1 );
 
    dna_layout->addLayout( ratios, 0, 1, 4, 2 );
@@ -1620,6 +1745,8 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    nucle_data->addWidget( lb_nucle_mw, 0, 0 );
 
    le_nucle_mw = us_lineedit( "", -2, true );
+   le_nucle_mw->setAccessibleName( tr( "Molecular Weight" ) );
+   lb_nucle_mw->setBuddy( le_nucle_mw );
    nucle_data->addWidget( le_nucle_mw, 0, 1, 1, 3 );
 
    QLabel* lb_nucle_vbar = us_label( 
@@ -1627,8 +1754,10 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    nucle_data->addWidget( lb_nucle_vbar, 1, 0 );
 
    le_nucle_vbar = us_lineedit( "0.5500" );
-   connect( le_nucle_vbar, SIGNAL( textChanged  ( const QString& ) ),
-                            SLOT  ( value_changed( const QString& ) ) );
+   le_nucle_vbar->setAccessibleName( tr( "VBar" ) );
+   lb_nucle_vbar->setBuddy( le_nucle_vbar );
+   connect( le_nucle_vbar, &QLineEdit::textChanged,
+                            this, &US_AnalyteMgrNew::value_changed );
    nucle_data->addWidget( le_nucle_vbar, 1, 1, 1, 3 );
 
    dna_layout->addLayout( nucle_data, 4, 0, 2, 3 );
@@ -1651,6 +1780,8 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    carbs_info->addWidget( lb_carbs_mw,   1, 0 );
 
    le_carbs_mw = us_lineedit( "" );
+   le_carbs_mw->setAccessibleName( tr( "Molecular Weight" ) );
+   lb_carbs_mw->setBuddy( le_carbs_mw );
    carbs_info->addWidget( le_carbs_mw,   1, 1 );
 
    QLabel* lb_carbs_vbar = us_label( 
@@ -1658,6 +1789,8 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    carbs_info->addWidget( lb_carbs_vbar, 1, 2 );
 
    le_carbs_vbar = us_lineedit( "" );
+   le_carbs_vbar->setAccessibleName( tr( "VBar" ) );
+   lb_carbs_vbar->setBuddy( le_carbs_vbar );
    carbs_info->addWidget( le_carbs_vbar, 1, 3 );
 
    // End Carbohydrates widget //////////////////////////////////////////
@@ -1683,14 +1816,14 @@ DbgLv(1) << "Signal in New: " << signal_tmp;
    //for ( int ii = 0; ii < 12; ii++ )  main->setRowStretch( ii, 99 );
    main->setRowStretch( 5, 5 );
 
-   connect( typeButtons,     SIGNAL( buttonClicked   ( int )       ),
-            this,            SLOT  ( set_analyte_type( int )       ) );
-   connect( pb_sequence,     SIGNAL( clicked() ),
-	    this,            SLOT  ( manage_sequence()    ) );
+   connect( typeButtons,     &QButtonGroup::idClicked,
+            this,            &US_AnalyteMgrNew::set_analyte_type );
+   connect( pb_sequence,     &QAbstractButton::clicked,
+	    this,            &US_AnalyteMgrNew::manage_sequence );
    //connect( pb_spectrum,     SIGNAL( clicked() ),
    // 	    this,            SLOT  ( manage_spectrum()    ) );
-   connect( pb_spectrum,     SIGNAL( clicked() ),
-    	    this,            SLOT  ( spectrum_class()    ) );
+   connect( pb_spectrum,     &QAbstractButton::clicked,
+    	    this,            &US_AnalyteMgrNew::spectrum_class );
 
    init_analyte();
    set_analyte_type( 0 );
@@ -1703,8 +1836,8 @@ void US_AnalyteMgrNew::spectrum_class( void )
 {
   US_NewSpectrum *w = new US_NewSpectrum("ANALYTE", le_descrip->text(), le_protein_e280->text(), analyte);
 
-  connect( w,     SIGNAL( change_prot_e280( void ) ),
-           this,  SLOT ( change_prot_e280( void ) ) );
+  connect( w,     &US_NewSpectrum::change_prot_e280,
+           this,  &US_AnalyteMgrNew::change_prot_e280 );
 
   w->setParent(this, Qt::Window);
   w->setWindowModality(Qt::WindowModal);
@@ -1722,8 +1855,8 @@ void US_AnalyteMgrNew::change_prot_e280( void )
 void US_AnalyteMgrNew::manage_sequence( void )
 {
    US_SequenceEditor* edit = new US_SequenceEditor( analyte->sequence );
-   connect( edit, SIGNAL( sequenceChanged( QString ) ), 
-                  SLOT  ( update_sequence( QString ) ) );
+   connect( edit, &US_SequenceEditor::sequenceChanged,
+                  this, &US_AnalyteMgrNew::update_sequence );
    edit->exec();
 
 }
@@ -2516,8 +2649,14 @@ DbgLv(1) << "AnaN:SL: newCanceled()";
 // Slot to accept edited analyte
 void US_AnalyteMgrNew::newAccepted()
 {
-DbgLv(1) << "AnaN:SL: newAccepted()";
-   analyte->analyteGUID   = US_Util::new_guid();
+   DbgLv( 1 ) << "AnaN:SL: newAccepted()";
+   // A retry after a failed save keeps the GUID. When the DB save committed
+   // and only the disk copy failed, the retry updates that analyte rather
+   // than storing it a second time.
+   if ( analyte->analyteGUID.isEmpty() )
+   {
+      analyte->analyteGUID = US_Util::new_guid();
+   }
 
 DbgLv(1) << "AnaN: Analyte Type: " << analyte->type;
 
@@ -2560,16 +2699,23 @@ DbgLv(1) << "AnaN: Analyte Type: " << analyte->type;
 
    qDebug() << "In Accept new analyte 2: -- " << analyte->extinction.count();
 
+   // A failed save stays on this panel and does not signal acceptance.
    if ( from_db )
    { // Add analyte to database
-      write_db  ();
+      if ( !write_db() )
+      {
+         return;
+      }
 DbgLv(1) << "AnaN:SL:  newAcc: DB  id" << analyte->analyteID;
    }
 
    else
    { // Add analyte to local disk
-DbgLv(1) << "AnaN:SL:  newAcc: Disk";
-      write_disk();
+      DbgLv( 1 ) << "AnaN:SL:  newAcc: Disk";
+      if ( !write_disk() )
+      {
+         return;
+      }
    }
 
    qDebug() << "In Accept new analyte 3: -- " << analyte->extinction.count();
@@ -2577,30 +2723,30 @@ DbgLv(1) << "AnaN:SL:  newAcc: Disk";
    emit newAnaAccepted();
 }
 
-// Write new analyte to database
-void US_AnalyteMgrNew::write_db()
+// Write new analyte to database; true when the save succeeded.
+// US_Analyte::write sets analyteID itself and returns a status, not an ID.
+bool US_AnalyteMgrNew::write_db()
 {
 DbgLv(1) << "AnaN:SL: write_db()  anaID" << analyte->analyteID;
    US_Passwd pw;
    US_DB2    db( pw.getPasswd() );
    analyte->new_or_changed_spectrum = true;
-   int idAna    = analyte->write( true, "", &db );
-   analyte->analyteID = QString::number( idAna );
+   int status                       = analyte->write( true, "", &db );
 
-   if ( idAna < 0 )
+   if ( status != IUS_DB2::OK )
    {
-
-      QString msg  = tr( "(Return Code = %1 ) " ).arg( idAna )
-                     + db.lastError();
-      QMessageBox::critical( this,
-          tr( "DB Analyte Write Error" ),
-          tr( "Error updating analyte in the database:\n" )
-          + msg );
+      QString msg = tr( "(Return Code = %1 ) " ).arg( status ) + analyte->message + "\n" + db.lastError();
+      // The message says whether the DB kept the analyte and only its
+      //  local copy failed, or what part of the DB save failed
+      QMessageBox::critical( this, tr( "Analyte Save Error" ), tr( "The analyte save did not finish:\n" ) + msg );
+      return false;
    }
+
+   return true;
 }
 
-// Write new analyte to local disk file
-void US_AnalyteMgrNew::write_disk()
+// Write new analyte to local disk file; true when the save succeeded
+bool US_AnalyteMgrNew::write_disk()
 {
 DbgLv(1) << "AnaN:SL: write_disk()  bufID" << analyte->analyteGUID;
    QString path     = US_Settings::dataDir() + "/analytes";
@@ -2608,7 +2754,14 @@ DbgLv(1) << "AnaN:SL: write_disk()  bufID" << analyte->analyteGUID;
    //bool    newFile;
    QString filename = US_Analyte::get_filename( path, analyte->analyteGUID );
 
-   analyte->write( false, filename );
+   if ( analyte->write( false, filename ) != IUS_DB2::OK )
+   {
+      QMessageBox::critical(
+         this, tr( "Analyte Write Error" ), tr( "Error writing the analyte file:\n" ) + filename + "\n" + analyte->message );
+      return false;
+   }
+
+   return true;
 }
 
 
@@ -2772,6 +2925,7 @@ US_AnalyteMgrEdit::US_AnalyteMgrEdit( int *invID, int *select_db_disk,
    QLabel* bn_modana        = us_banner( tr( "Edit an existing analyte" ) );
    QLabel* lb_descrip       = us_label( tr( "Description:" ) );
    le_descrip    = us_lineedit( analyte->description );
+   le_descrip->setAccessibleName( tr( "Description" ) );
 
    bn_modana->setSizePolicy( QSizePolicy::Preferred, QSizePolicy::Fixed );
    //bn_spacer->setSizePolicy( QSizePolicy::Preferred, QSizePolicy::Fixed );
@@ -2791,18 +2945,18 @@ US_AnalyteMgrEdit::US_AnalyteMgrEdit( int *invID, int *select_db_disk,
    QLabel *empty = us_banner ("");
    main->addWidget( empty,           row,   0, 6, 8 );
 
-   connect( pb_help,     SIGNAL( clicked()  ),
-            this,        SLOT  ( help()     ) );
-   connect( pb_cancel,   SIGNAL( clicked()      ),
-            this,        SLOT  ( editCanceled() ) );
-   connect( pb_accept,   SIGNAL( clicked()      ),
-            this,        SLOT  ( editAccepted() ) );
+   connect( pb_help,     &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrEdit::help );
+   connect( pb_cancel,   &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrEdit::editCanceled );
+   connect( pb_accept,   &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrEdit::editAccepted );
    // connect( pb_spectrum, SIGNAL( clicked()  ),
    //          this,        SLOT  ( spectrum() ) );
-   connect( pb_spectrum, SIGNAL( clicked()  ),
-            this,        SLOT  ( spectrum_class() ) );
-   connect( le_descrip, SIGNAL( editingFinished   () ), 
-	                SLOT  ( description() ) );
+   connect( pb_spectrum, &QAbstractButton::clicked,
+            this,        &US_AnalyteMgrEdit::spectrum_class );
+   connect( le_descrip, &QLineEdit::editingFinished, 
+	                this, &US_AnalyteMgrEdit::description );
 }
 
 // Slot for manually changed description
@@ -2826,10 +2980,10 @@ void US_AnalyteMgrEdit::spectrum_class( void )
   
   US_EditSpectrum *w = new US_EditSpectrum("ANALYTE", ifexists, le_descrip->text(), "1.000", analyte);
   
-  connect( w,     SIGNAL( change_spectrum( void ) ),
-	   this,  SLOT ( change_spectrum( void ) ) );
-  connect( w,     SIGNAL( accept_enable( void ) ),
-	   this,  SLOT ( accept_enable( void ) ) );
+  connect( w,     &US_EditSpectrum::change_spectrum,
+	   this,  &US_AnalyteMgrEdit::change_spectrum );
+  connect( w,     &US_EditSpectrum::accept_enable,
+	   this,  &US_AnalyteMgrEdit::accept_enable );
   
   w->setParent(this, Qt::Window);
   w->setWindowModality(Qt::WindowModal);
@@ -2870,46 +3024,52 @@ DbgLv(1) << "AnaE:SL: editCanceled()  origAnaGUID" << orig_analyte.analyteGUID;
 // Slot to accept edited analyte
 void US_AnalyteMgrEdit::editAccepted()
 {
-
-  qDebug() << "In EditSpectrum 1: analyte-extinction -- " << analyte->extinction;
-DbgLv(1) << "AnaE:SL: editAccepted()  anaGUID" << analyte->analyteGUID;
+   qDebug() << "In EditSpectrum 1: analyte-extinction -- " << analyte->extinction;
+   DbgLv( 1 ) << "AnaE:SL: editAccepted()  anaGUID" << analyte->analyteGUID;
+   // A failed save stays on this panel and does not signal acceptance.
    if ( from_db )
    { // Update analyte in database
-      write_db  ();
-DbgLv(1) << "AnaE:SL:  edtAcc: DB  id" << analyte->analyteID;
+      if ( !write_db() )
+      {
+         return;
+      }
+      DbgLv( 1 ) << "AnaE:SL:  edtAcc: DB  id" << analyte->analyteID;
    }
 
    else
    { // Update analyte on local disk
-DbgLv(1) << "AnaE:SL:  edtAcc: Disk";
-      write_disk();
+      DbgLv( 1 ) << "AnaE:SL:  edtAcc: Disk";
+      if ( !write_disk() )
+      {
+         return;
+      }
    }
 
    emit editAnaAccepted();
 }
 
-// Write updated analyte to database
-void US_AnalyteMgrEdit::write_db()
+// Write updated analyte to database; true when the save succeeded
+bool US_AnalyteMgrEdit::write_db()
 {
 DbgLv(1) << "AnaE:SL: write_db()  bufID" << analyte->analyteID;
    US_Passwd pw;
    US_DB2    db( pw.getPasswd() );
-   int idAna    = analyte->write( true, "", &db );
+   int       status = analyte->write( true, "", &db );
 
-   if ( idAna < 0 )
+   if ( status != IUS_DB2::OK )
    {
-
-      QString msg  = tr( "(Return Code = %1 ) " ).arg( idAna )
-                     + db.lastError();
-      QMessageBox::critical( this,
-          tr( "DB Analyte Write Error" ),
-          tr( "Error updating analyte in the database:\n" )
-          + msg );
+      QString msg = tr( "(Return Code = %1 ) " ).arg( status ) + analyte->message + "\n" + db.lastError();
+      // The message says whether the DB kept the analyte and only its
+      //  local copy failed, or what part of the DB save failed
+      QMessageBox::critical( this, tr( "Analyte Save Error" ), tr( "The analyte save did not finish:\n" ) + msg );
+      return false;
    }
+
+   return true;
 }
 
-// Write updated analyte to local disk file
-void US_AnalyteMgrEdit::write_disk()
+// Write updated analyte to local disk file; true when the save succeeded
+bool US_AnalyteMgrEdit::write_disk()
 {
 DbgLv(1) << "AnaE:SL: write_disk()  GUID" << analyte->analyteGUID;
    QString path     = US_Settings::dataDir() + "/analytes";
@@ -2917,7 +3077,14 @@ DbgLv(1) << "AnaE:SL: write_disk()  GUID" << analyte->analyteGUID;
    //bool    newFile;
    QString filename = US_Analyte::get_filename( path, analyte->analyteGUID );
 
-   analyte->write( false, filename );
+   if ( analyte->write( false, filename ) != IUS_DB2::OK )
+   {
+      QMessageBox::critical(
+         this, tr( "Analyte Write Error" ), tr( "Error writing the analyte file:\n" ) + filename + "\n" + analyte->message );
+      return false;
+   }
+
+   return true;
 }
 
 
@@ -2949,6 +3116,7 @@ US_AnalyteMgrSettings::US_AnalyteMgrSettings( int *invID, int *select_db_disk )
       : "";
 
    le_investigator = us_lineedit( number + US_Settings::us_inv_name() );
+   le_investigator->setAccessibleName( tr( "Investigator" ) );
    int idb_or_disk = from_db ? US_Disk_DB_Controls::DB
                              : US_Disk_DB_Controls::Disk;
    disk_controls   = new US_Disk_DB_Controls( idb_or_disk );
@@ -2966,12 +3134,12 @@ US_AnalyteMgrSettings::US_AnalyteMgrSettings( int *invID, int *select_db_disk )
    main->addWidget( pb_help,         row++, 3, 1, 1 );
    main->addWidget( empty,           row,   0, 6, 4 );
 
-   connect( disk_controls,   SIGNAL( changed   ( bool ) ),
-            this,            SLOT  ( db_changed( bool ) ) );
-   connect( pb_investigator, SIGNAL( clicked()          ),
-            this,            SLOT(   sel_investigator() ) );
-   connect( pb_help,         SIGNAL( clicked() ),
-            this,            SLOT  ( help()    ) );
+   connect( disk_controls,   &US_Disk_DB_Controls::changed,
+            this,            &US_AnalyteMgrSettings::db_changed );
+   connect( pb_investigator, &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSettings::sel_investigator );
+   connect( pb_help,         &QAbstractButton::clicked,
+            this,            &US_AnalyteMgrSettings::help );
 }
 
 // Select a new investigator
@@ -2980,8 +3148,8 @@ void US_AnalyteMgrSettings::sel_investigator( void )
    US_Investigator* inv_dialog = new US_Investigator( true, (*personID) );
 
    connect( inv_dialog,
-            SIGNAL( investigator_accepted( int ) ),
-            SLOT  ( assign_investigator  ( int ) ) );
+            &US_Investigator::investigator_accepted,
+            this, &US_AnalyteMgrSettings::assign_investigator );
 
    inv_dialog->exec();
 }
@@ -3064,26 +3232,26 @@ DbgLv(1) << "Signal: " << signal;
 
    main->addWidget( tabWidget );
 
-   connect( tabWidget,   SIGNAL( currentChanged(       int  ) ),
-            this,        SLOT (  checkTab(             int  ) ) );
-   connect( selectTab,   SIGNAL( analyteAccepted(      void ) ),
-            this,        SLOT (  analyteAccepted(      void ) ) );
-   connect( selectTab,   SIGNAL( selectionCanceled(    void ) ),
-            this,        SLOT (  analyteRejected(      void ) ) );
-   connect( selectTab,   SIGNAL( analytesAccepted( QList< US_Analyte >& ) ),
-            this,        SLOT (  analytesAccepted( QList< US_Analyte >& ) ) );
-   connect( newTab,      SIGNAL( newAnaAccepted(       void ) ),
-            this,        SLOT (  newAnaAccepted(       void ) ) );
-   connect( newTab,      SIGNAL( newAnaCanceled(       void ) ),
-            this,        SLOT (  newAnaCanceled(       void ) ) );
-   connect( editTab,     SIGNAL( editAnaAccepted(      void ) ),
-            this,        SLOT (  editAnaAccepted(      void ) ) );
-   connect( editTab,     SIGNAL( editAnaCanceled(      void ) ),
-            this,        SLOT (  editAnaCanceled(      void ) ) );
-   connect( settingsTab, SIGNAL( use_db(               bool ) ),
-            this,        SLOT (  update_disk_or_db(    bool ) ) );
-   connect( settingsTab, SIGNAL( investigator_changed( int  ) ),
-            this,        SLOT (  update_personID(      int  ) ) );
+   connect( tabWidget,   &QTabWidget::currentChanged,
+            this,        &US_AnalyteGui::checkTab );
+   connect( selectTab,   &US_AnalyteMgrSelect::analyteAccepted,
+            this,        &US_AnalyteGui::analyteAccepted );
+   connect( selectTab,   &US_AnalyteMgrSelect::selectionCanceled,
+            this,        &US_AnalyteGui::analyteRejected );
+   connect( selectTab,   &US_AnalyteMgrSelect::analytesAccepted,
+            this,        &US_AnalyteGui::analytesAccepted );
+   connect( newTab,      &US_AnalyteMgrNew::newAnaAccepted,
+            this,        &US_AnalyteGui::newAnaAccepted );
+   connect( newTab,      &US_AnalyteMgrNew::newAnaCanceled,
+            this,        &US_AnalyteGui::newAnaCanceled );
+   connect( editTab,     &US_AnalyteMgrEdit::editAnaAccepted,
+            this,        &US_AnalyteGui::editAnaAccepted );
+   connect( editTab,     &US_AnalyteMgrEdit::editAnaCanceled,
+            this,        &US_AnalyteGui::editAnaCanceled );
+   connect( settingsTab, &US_AnalyteMgrSettings::use_db,
+            this,        &US_AnalyteGui::update_disk_or_db );
+   connect( settingsTab, &US_AnalyteMgrSettings::investigator_changed,
+            this,        &US_AnalyteGui::update_personID );
 }
 
 void US_AnalyteGui::value_changed( const QString& )

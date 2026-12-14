@@ -5,17 +5,19 @@
 
 #include <QApplication>
 #include <QtSql>
+#include <functional>
 
 #include "us_ana_profile.h"
-#include "us_run_protocol.h"
+#include "us_ana_profile_loader.h"
+#include "us_db2.h"
 #include "us_editor.h"
-#include "us_settings.h"
 #include "us_gui_settings.h"
 #include "us_investigator.h"
-#include "us_util.h"
 #include "us_passwd.h"
-#include "us_db2.h"
+#include "us_run_protocol.h"
 #include "us_select_runs.h"
+#include "us_settings.h"
+#include "us_util.h"
 
 #include "us_report_gmp.h"
 #include "us_report_gui.h"
@@ -72,8 +74,10 @@ class US_AnaprofPanGen : public US_WidgetsDialog
 
       void set_abde_panel();
 
- 
-            
+      //! \brief Show the profile, with the values of its Run and Report boxes
+      void        showProfile( const US_AnaProfileLoader::Channels& );
+
+
    private:
       US_AnalysisProfileGui* mainw;   // Parent to all panels
       US_AnaProfile*    currProf;     // Current AnaProfile controls
@@ -98,7 +102,8 @@ class US_AnaprofPanGen : public US_WidgetsDialog
       QScrollArea* scrollArea;
       QWidget*     containerWidget;
       
-      QGridLayout* middle_h;
+     QGridLayout* middle_h;
+  //QHBoxLayout* middle_h;
       QVBoxLayout* left;
       QVBoxLayout* right;
       QScrollArea* scrollArea_r;
@@ -135,7 +140,7 @@ class US_AnaprofPanGen : public US_WidgetsDialog
   QList< QLineEdit* >    le_MWs;
   //QList< QSpinBox* >     sb_ref_chs;
   QList< QLineEdit* >    le_ref_chs;
-  QList< int > ref_numbers_list;
+  US_AnaProfileLoader::Channels                        values; // Values of the Run and Report boxes
   QList< QSpinBox* >     sb_use_ref_chs;
 
       QList< QCheckBox* >    ck_runs;
@@ -157,14 +162,16 @@ class US_AnaprofPanGen : public US_WidgetsDialog
       
       int          dbg_level;
       bool         use_db;              // Using the LIMS database?
-			 
-  bool AProfIsIntiated;
-		      
+
+
    private slots:
       void  build_general_layout( void );
 
       void  runChecked( bool );
       void  reportRunChecked( bool );
+      //! \brief Show the values of the Run and Report boxes, and what they enable
+      void  showChannels( void );
+      void  showTabs( void );
       void  setReport( void );
       void  mwvChecked( bool );
 
@@ -455,55 +462,61 @@ class US_AnalysisProfileGui : public US_Widgets
       
       bool    automode;
   bool abde_mode_aprofile;
-  
-      void    auto_mode_passed( void ); 
-      void    auto_name_passed( QString&, QString& ); 
-      void    inherit_protocol( US_RunProtocol* );
-      void    get_report_by_ID( US_ReportGMP*, int );
+  bool                                            velmwl_mode_aprofile;
 
-      int     scanCount;
-      int     scanCount_int;
-      
-   private:
+  void                                            auto_mode_passed( void );
+  void                                            auto_name_passed( QString&, QString& );
+  void                                            inherit_protocol( US_RunProtocol* );
+  bool                                            profileUsableFor( const US_RunProtocol& ) const;
+  void                                            profileSavedAs( const US_RunProtocol& previous, const US_RunProtocol& saved );
 
-      QTabWidget*           tabWidget;      // Tab Widget holding the panels
+  //! Optional progress hook for inherit_protocol(): ( done, total, detail ).
+  //! Empty by default, so other users of this class are unaffected.
+  std::function<void( int, int, const QString& )> progress_cb;
 
-      US_AnaprofPanGen*     apanGeneral;    // General panel
-      US_AnaprofPan2DSA*    apan2DSA;       // 2DSA panel
-      US_AnaprofPanPCSA*    apanPCSA;       // PCSA panel
+  int                                             scanCount     = 0;
+  int                                             scanCount_int = 0;
 
-      int         statflag;        // Composite panels status flag
-      int         dbg_level;       // Debug print flag
-      int         curr_panx;       // Current panel index (0-7)
+  private:
+     bool               profile_usable        = false;
+     bool               have_profile_snapshot = false;
+     bool               profile_abde          = false;
+     US_RunProtocol     profile_protocol;
 
-      
+     QTabWidget*        tabWidget; // Tab Widget holding the panels
 
-   private slots:
+     US_AnaprofPanGen*  apanGeneral; // General panel
+     US_AnaprofPan2DSA* apan2DSA;    // 2DSA panel
+     US_AnaprofPanPCSA* apanPCSA;    // PCSA panel
 
-     //void reset     ( void );
-      void newPanel  ( int  );     // Move to a new panel
-      void statUpdate( void );     // Get a status flag update
-      void panelUp   ( void );     // Move to next panel
-      void panelDown ( void );     // Move to previous panel
-      void help      ( void );     // Show documentation window
+     int                statflag;  // Composite panels status flag
+     int                dbg_level; // Debug print flag
+     int                curr_panx; // Current panel index (0-7)
 
-      void disable_tabs_buttons( void);  // Slot to unable Tabs and Buttons when user level is low
-      void enable_tabs_buttons_readonly( void);  // Slot to enable Tabs and Buttons after profile is loaded
-      void enable_tabs_buttons( void);  // Slot to enable Tabs and Buttons after run_name is entered
+  private slots:
 
-      void back_to_pcsa( void );
-      
-    public slots:
-      void reset     ( void );
-      void close_program( void );
-      void apply_profile( void );
-      //void auto_mode_passed( void ); 
+  // void reset     ( void );
+  void newPanel( int );    // Move to a new panel
+  void statUpdate( void ); // Get a status flag update
+  void panelUp( void );    // Move to next panel
+  void panelDown( void );  // Move to previous panel
+  void help( void );       // Show documentation window
 
-    signals:
-      void us_exp_is_closed( void );
-      void back_to_pcsa_signal( void );
-      
-      
+  void disable_tabs_buttons( void );         // Slot to unable Tabs and Buttons when user level is low
+  void enable_tabs_buttons_readonly( void ); // Slot to enable Tabs and Buttons after profile is loaded
+  void enable_tabs_buttons( void );          // Slot to enable Tabs and Buttons after run_name is entered
+
+  void back_to_pcsa( void );
+
+  public slots:
+  void reset( void );
+  void close_program( void );
+  void apply_profile( void );
+  // void auto_mode_passed( void );
+
+  signals:
+  void us_exp_is_closed( void );
+  void back_to_pcsa_signal( void );
 };
 #endif
 

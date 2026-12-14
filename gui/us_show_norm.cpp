@@ -315,8 +315,8 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
       cb_zmode->setItemData( ZM_RMS, 0, Qt::UserRole - 1 );
    }
 
-   connect( cb_zmode, SIGNAL( currentIndexChanged( int ) ),
-            this,     SLOT  ( select_zmode       ( int ) ) );
+   connect( cb_zmode, qOverload<int>( &QComboBox::currentIndexChanged ),
+            this, &US_show_norm::select_zmode );
 
    // NNLS cutoff marking
    us_checkbox( tr( "Mark columns dropped by NNLS" ), ck_cutmark, true );
@@ -326,8 +326,8 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
       "the fit entirely:  that part of the grid cannot contribute to the\n"
       "solution no matter what the data contain." )
       .arg( ginfo.norm_cut, 0, 'g', 4 ) );
-   connect( ck_cutmark, SIGNAL( clicked() ),
-            this,       SLOT  ( select_cutmark() ) );
+   connect( ck_cutmark, &QAbstractButton::clicked,
+            this, &US_show_norm::select_cutmark );
 
    // Read-out for the point last clicked in the map
    le_pickinfo   = us_lineedit( tr( "Click the map to select a grid point" ),
@@ -345,8 +345,8 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
    ct_nscans->setEnabled( have_scans );
    ct_nscans->setToolTip( tr(
       "Number of simulated scans drawn, spread evenly over the run." ) );
-   connect( ct_nscans, SIGNAL( valueChanged ( double ) ),
-            this,      SLOT  ( update_nscans( double ) ) );
+   connect( ct_nscans, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_nscans );
 
    // Radial range included in every norm and coherence.  Excluding the
    //  readings nearest the meniscus or the base is routine when fitting,
@@ -371,10 +371,10 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
       "indistinguishable, so this shows what such an exclusion costs.\n"
       "Values snap to the nearest retained radial sample." ) );
    ct_radhi->setToolTip( ct_radlo->toolTip() );
-   connect( ct_radlo, SIGNAL( valueChanged( double ) ),
-            this,     SLOT  ( update_radlo( double ) ) );
-   connect( ct_radhi, SIGNAL( valueChanged( double ) ),
-            this,     SLOT  ( update_radhi( double ) ) );
+   connect( ct_radlo, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_radlo );
+   connect( ct_radhi, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_radhi );
 
    us_checkbox( tr( "Difference of shapes, not amplitudes" ), ck_shapedf,
                 true );
@@ -385,8 +385,8 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
       "the selected one before the difference is taken, so what is left is\n"
       "exactly what no amount of amplitude fitting can absorb.  Clear it to\n"
       "compare the two as they are, both at 1 OD loading concentration." ) );
-   connect( ck_shapedf, SIGNAL( clicked() ),
-            this,       SLOT  ( select_shapedf() ) );
+   connect( ck_shapedf, &QAbstractButton::clicked,
+            this, &US_show_norm::select_shapedf );
 
    // Axis attribute selection
            plot_x      = ATTR_S;
@@ -438,47 +438,47 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
 
    // Raster and scaling controls
    us_checkbox( tr( "Autoscale X and Y" ), ck_autosxy, true );
-   connect( ck_autosxy, SIGNAL( clicked() ),
-            this,       SLOT( select_autosxy() ) );
+   connect( ck_autosxy, &QAbstractButton::clicked,
+            this, &US_show_norm::select_autosxy );
 
    lb_plt_kmin   = us_label( tr( "Plot Limit f/f0 Minimum:" ) );
    lb_plt_kmin->setAlignment( Qt::AlignVCenter | Qt::AlignLeft );
 
    ct_plt_kmin   = us_counter( 3, 0.5, 50.0, 1.0 );
    ct_plt_kmin->setSingleStep( 1 );
-   connect( ct_plt_kmin, SIGNAL( valueChanged( double ) ),
-            this,        SLOT( update_plot_kmin( double ) ) );
+   connect( ct_plt_kmin, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_plot_kmin );
 
    lb_plt_kmax   = us_label( tr( "Plot Limit f/f0 Maximum:" ) );
    lb_plt_kmax->setAlignment( Qt::AlignVCenter | Qt::AlignLeft );
 
    ct_plt_kmax   = us_counter( 3, 1.0, 50.0, 4.0 );
    ct_plt_kmax->setSingleStep( 1 );
-   connect( ct_plt_kmax, SIGNAL( valueChanged( double ) ),
-            this,        SLOT( update_plot_kmax( double ) ) );
+   connect( ct_plt_kmax, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_plot_kmax );
 
    lb_plt_smin   = us_label( tr( "Plot Limit s Minimum:" ) );
    lb_plt_smin->setAlignment( Qt::AlignVCenter | Qt::AlignLeft );
 
    ct_plt_smin   = us_counter( 3, -10.0, 10000.0, 1.0 );
    ct_plt_smin->setSingleStep( 1 );
-   connect( ct_plt_smin, SIGNAL( valueChanged( double ) ),
-            this,        SLOT( update_plot_smin( double ) ) );
+   connect( ct_plt_smin, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_plot_smin );
 
    lb_plt_smax   = us_label( tr( "Plot Limit s Maximum:" ) );
    lb_plt_smax->setAlignment( Qt::AlignVCenter | Qt::AlignLeft );
 
    ct_plt_smax   = us_counter( 3, 0.0, 10000.0, 10.0 );
    ct_plt_smax->setSingleStep( 1 );
-   connect( ct_plt_smax, SIGNAL( valueChanged( double ) ),
-            this,        SLOT( update_plot_smax( double ) ) );
+   connect( ct_plt_smax, &QwtCounter::valueChanged,
+            this, &US_show_norm::update_plot_smax );
 
    le_cmap_name  = us_lineedit(
          tr( "Default Color Map: w-cyan-magenta-red-black" ), -1, true );
 
    pb_refresh    = us_pushbutton( tr( "Refresh" ) );
-   connect( pb_refresh, SIGNAL( clicked() ),
-            this,       SLOT( plot_data() ) );
+   connect( pb_refresh, &QAbstractButton::clicked,
+            this, qOverload<>( &US_show_norm::plot_data ) );
 
    pb_timedev    = us_pushbutton( tr( "Development Over Time" ) );
    pb_timedev->setEnabled( have_sigs );
@@ -487,20 +487,20 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
       "when it becomes separable from its neighbours.  Two columns start out\n"
       "identical and only diverge as the boundaries move apart, so this says\n"
       "how much of the run is actually doing the separating." ) );
-   connect( pb_timedev, SIGNAL( clicked() ),
-            this,       SLOT  ( show_time_dev() ) );
+   connect( pb_timedev, &QAbstractButton::clicked,
+            this, &US_show_norm::show_time_dev );
 
    pb_reset      = us_pushbutton( tr( "Reset" ) );
-   connect( pb_reset,   SIGNAL( clicked() ),
-            this,       SLOT( reset() ) );
+   connect( pb_reset, &QAbstractButton::clicked,
+            this, &US_show_norm::reset );
 
    pb_ldcolor    = us_pushbutton( tr( "Load Color File" ) );
-   connect( pb_ldcolor, SIGNAL( clicked() ),
-            this,       SLOT( load_color() ) );
+   connect( pb_ldcolor, &QAbstractButton::clicked,
+            this, &US_show_norm::load_color );
 
    pb_close      = us_pushbutton( tr( "Close" ) );
-   connect( pb_close,   SIGNAL( clicked() ),
-            this,       SLOT( close() ) );
+   connect( pb_close, &QAbstractButton::clicked,
+            this, &QWidget::close );
 
    QFontMetrics fm( ct_plt_smax->font() );
    ct_plt_smax->adjustSize();
@@ -591,21 +591,21 @@ US_show_norm::US_show_norm( US_Model* a_model, bool a_cnst_vbar,
    pick = new US_PlotPicker( data_plot );
    pick->setStateMachine( new QwtPickerClickPointMachine() );
    pick->setRubberBand( QwtPicker::CrossRubberBand );
-   connect( pick, SIGNAL( mouseDown ( const QPointF& ) ),
-            this, SLOT  ( pick_point( const QPointF& ) ) );
+   connect( pick, &US_PlotPicker::mouseDown,
+            this, &US_show_norm::pick_point );
 
    // Clicking either section selects a second point to compare against
    pick_sy = new US_PlotPicker( xsec_plot_y );
    pick_sy->setStateMachine( new QwtPickerClickPointMachine() );
    pick_sy->setRubberBand( QwtPicker::VLineRubberBand );
-   connect( pick_sy, SIGNAL( mouseDown  ( const QPointF& ) ),
-            this,    SLOT  ( pick_sect_y( const QPointF& ) ) );
+   connect( pick_sy, &US_PlotPicker::mouseDown,
+            this, &US_show_norm::pick_sect_y );
 
    pick_sx = new US_PlotPicker( xsec_plot_x );
    pick_sx->setStateMachine( new QwtPickerClickPointMachine() );
    pick_sx->setRubberBand( QwtPicker::VLineRubberBand );
-   connect( pick_sx, SIGNAL( mouseDown  ( const QPointF& ) ),
-            this,    SLOT  ( pick_sect_x( const QPointF& ) ) );
+   connect( pick_sx, &US_PlotPicker::mouseDown,
+            this, &US_show_norm::pick_sect_x );
 
    xsecs->addLayout( xsy );
    xsecs->addLayout( xsx );
@@ -2372,13 +2372,13 @@ void US_show_norm::show_time_dev( void )
       "everything measured so far.  Per scan is how different they look in\n"
       "that one scan, which shows where in the run the separation is\n"
       "actually being earned." ) );
-   connect( ck_cohscan, SIGNAL( clicked() ),
-            this,       SLOT  ( select_cohmode() ) );
+   connect( ck_cohscan, &QAbstractButton::clicked,
+            this, &US_show_norm::select_cohmode );
 
    select_cohmode();
 
    QPushButton* pb_cl = us_pushbutton( tr( "Close" ) );
-   connect( pb_cl, SIGNAL( clicked() ), tdlg, SLOT( accept() ) );
+   connect( pb_cl, &QAbstractButton::clicked, tdlg, &QDialog::accept );
 
    tlay->addWidget( lb_head );
    tlay->addLayout( npl );

@@ -111,12 +111,13 @@ def generate_version_metadata(source_dir: str | os.PathLike[str]) -> dict[str, s
         "VERSION_FULL": version_full,
     }
 
-# Read root VERSION file at ../../../../VERSION aka /VERSION
+# Read the repository's root VERSION file.
 version_file = Path(__file__).parent.parent.parent.parent / "VERSION"
-version = "v4.1.0-dev" # match default in utils/us_defines.h
-if version_file.exists():
-    with open(version_file, "r") as f:
-        version = 'v' + f.read().strip()
+if not version_file.is_file():
+    raise FileNotFoundError(f"Required version file not found: {version_file}")
+
+with open(version_file, "r") as f:
+    version = 'v' + f.read().strip()
 
 meta = generate_version_metadata(os.path.dirname(__file__))
 release = version + ' ' + meta["VERSION_FULL"]
@@ -249,9 +250,10 @@ qthelp_css_files = [
 # Output file base name for HTML help builder.
 htmlhelp_basename = 'UltraScanIIIdoc'
 
-# Namespace used by
+# Stable URL namespace used by US_HelpDaemon (qthelp://ultrascaniii/manual/...).
+# Keep version/build identity in the documentation metadata, not in help URLs.
 qthelp_basename = 'manual'
-qthelp_namespace = f'com.aucsolutions.{qthelp_basename}.{version}-{meta["BUILD_NUMBER"]}-{meta["GIT_REVISION"]}{meta["GIT_DIRTY_FLAG"]}'
+qthelp_namespace = 'ultrascaniii'
 # -- Options for LaTeX output ------------------------------------------------
 # Use XeLaTeX for proper Unicode support
 latex_engine = "xelatex"

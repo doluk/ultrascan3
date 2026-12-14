@@ -596,7 +596,13 @@ radius( Nx - 2 )
       if ( dir.mkpath( saltDataPath ) )
       {
          saltDataPath = saltDataPath + "/salt_data.RA.1.S.260.auc";
-         US_DataIO::writeRawData( saltDataPath, sa_data );
+         int wstat    = US_DataIO::writeRawData( saltDataPath, sa_data );
+
+         if ( wstat != US_DataIO::OK )
+         {  // Report the QC write failure without interrupting the solve.
+            qDebug() << "*ERROR* Unable to write salt QC data" << saltDataPath
+                     << ":" << US_DataIO::errorString( wstat );
+         }
       }
    }
 
@@ -1960,14 +1966,15 @@ void
    double*       phiL  = phi + 3;
    double*       phiR  = phiL + 6;
    QElapsedTimer timer;
-   static int    k_time1 = 0;
-   static int    k_time2 = 0;
-   static int    k_time3 = 0;
-   static int    k_time4 = 0;
-   static int    k_time5 = 0;
-   static int    k_time6 = 0;
-   static int    k_time7 = 0;
-   static int    k_time8 = 0;
+   // Debug timing, per thread (solves may run in threads)
+   static thread_local int k_time1 = 0;
+   static thread_local int k_time2 = 0;
+   static thread_local int k_time3 = 0;
+   static thread_local int k_time4 = 0;
+   static thread_local int k_time5 = 0;
+   static thread_local int k_time6 = 0;
+   static thread_local int k_time7 = 0;
+   static thread_local int k_time8 = 0;
    timer.start();
    // calculate Sv, Dv at t+dt on xg=(xl, xr)
    for ( int j = 0; j < Ng; j += 2 )
@@ -2232,8 +2239,8 @@ void US_LammAstfvm::AdjustSD(
 {
    const double  vbar = model.components[comp_x].vbar20;
    QElapsedTimer timer;
-   static int    kst1                 = 0;
-   static int    kst2                 = 0;
+   static thread_local int kst1   = 0; // Debug timing, per thread
+   static thread_local int kst2   = 0;
    const double  local_s20w           = param_s20w;
    const double  local_D20w           = param_D20w;
    const double  D20w_correction_stem = ( simparams.temperature + K0 ) * VISC_20W / K20 * local_D20w;

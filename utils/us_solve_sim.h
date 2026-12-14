@@ -5,18 +5,19 @@
 #include <QtCore>
 #include <algorithm>
 
-#include "us_model.h"
-#include "us_dataIO.h"
-#include "us_noise.h"
-#include "us_simparms.h"
-#include "us_solution.h"
-#include "us_solute.h"
-#include "us_zsolute.h"
 #include "us_astfem_math.h"
 #include "us_astfem_rsa.h"
-#include "us_math_bf.h"
+#include "us_dataIO.h"
 #include "us_lamm_astfvm.h"
+#include "us_math_bf.h"
+#include "us_model.h"
+#include "us_noise.h"
+#include "us_sim_cache.h"
+#include "us_simparms.h"
+#include "us_solute.h"
+#include "us_solution.h"
 #include "us_stats_engine.h"
+#include "us_zsolute.h"
 
 #define SIMPARAMS US_SimulationParameters
 
@@ -61,6 +62,7 @@ class US_UTIL_EXTERN US_SolveSim : public QObject
             int               solute_type;        //!< Solute type (0,1,2)
             bool              manual;             //!< visc.,dens. manual
     };
+
     //! \brief Data thresholds applied to a band-forming experiment
     class US_UTIL_EXTERN BandThresholds
     {
@@ -101,7 +103,7 @@ class US_UTIL_EXTERN US_SolveSim : public QObject
          QVector< double >     a_cached;
          QVector< double >     b_cached;
          QVector< double >     n_cached;
-        US_StatsEngine::GlobalMetrics global_metrics;
+         US_StatsEngine::GlobalMetrics global_metrics; //!< Residual statistics
     };
 
     //! Constructor for the SolveSim class
@@ -111,7 +113,70 @@ class US_UTIL_EXTERN US_SolveSim : public QObject
     //! \param signal_wanted  Flag whether to emit progress signals
     US_SolveSim        ( QList< DataSet* >&, int, bool = false );
 
-  public slots:
+    //! \brief Non-negative least squares for concentrations with algebraic
+    //!        removal of time-invariant (TI) and/or radially-invariant (RI)
+    //!        noise, each data set having its own noise vectors
+    //!
+    //! For given concentrations, the least-squares TI noise (one value per
+    //! radius) and RI noise (one value per scan) of a data set are the mean
+    //! residuals over its scans and over its radii.  Eliminating them
+    //! projects the data and each simulation onto the complement of the
+    //! noise subspace:  the data rows of each data set are centered by their
+    //! per-scan means (RI), per-radius means (TI), or both.  The
+    //! concentrations are the NNLS solution of the projected system; the
+    //! noise vectors follow from the removed means.
+    //!
+    //! \param noisflag  Noise flag:  1 = TI, 2 = RI, 3 = TI and RI
+    //! \param nscans    Number of scans of each data set
+    //! \param npoints   Number of radial points of each data set
+    //! \param nsolutes  Number of solutes (columns of A)
+    //! \param narows    Rows in each A column:  the nscans*npoints data rows
+    //!                  (scan-major) of each data set in turn, followed by
+    //!                  any Tikhonov rows
+    //! \param nnls_a    A matrix, column-major (overwritten)
+    //! \param nnls_b    B vector with narows values (overwritten)
+    //! \param nnls_x    Output concentrations (nsolutes values)
+    //! \param tinvec    Output TI noise (npoints values of each data set in
+    //!                  turn), if noisflag has 1
+    //! \param rinvec    Output RI noise (nscans values of each data set in
+    //!                  turn), if noisflag has 2
+    //! \param abort_flag Optional pointer to a flag that stops the NNLS
+    //!                  solve (return code 3) when it becomes true
+    //! \returns         Return code of US_Math2::nnls
+    static int nnls_noise( int                      noisflag,
+                           const QVector<int>&      nscans,
+                           const QVector<int>&      npoints,
+                           int                      nsolutes,
+                           int                      narows,
+                           QVector<double>&         nnls_a,
+                           QVector<double>&         nnls_b,
+                           QVector<double>&         nnls_x,
+                           QVector<double>&         tinvec,
+                           QVector<double>&         rinvec,
+                           const std::atomic<bool>* abort_flag = nullptr );
+
+    //! \brief nnls_noise with A, B and the concentrations in float precision
+    //!        (the float NNLS of US_Math2;  see SimFloatNNLS).  The noise
+    //!        means and the noise are computed in double;  each projected
+    //!        A and B value is computed in double and rounded once.
+    static int  nnls_noise( int                      noisflag,
+                            const QVector<int>&      nscans,
+                            const QVector<int>&      npoints,
+                            int                      nsolutes,
+                            int                      narows,
+                            QVector<float>&          nnls_a,
+                            QVector<float>&          nnls_b,
+                            QVector<float>&          nnls_x,
+                            QVector<double>&         tinvec,
+                            QVector<double>&         rinvec,
+                            const std::atomic<bool>* abort_flag = nullptr );
+
+    //! \brief Flag from debug text "SimFloatNNLS=on":  calc_residuals builds
+    //!        A and B and solves the NNLS in float precision (half the memory
+    //!        of A).  Independent of "SimFloat" (float simulations).
+    static bool float_nnls();
+
+ public slots:
 
     //! \brief Static function to check if implied grid size is beyond limits
     //! \param data_sets The set of data sets for which to check
@@ -173,14 +238,68 @@ class US_UTIL_EXTERN US_SolveSim : public QObject
     //! \param ASave          Optional pointer for saving A matrix
     //! \param BSave          Optional pointer for saving B matrix
     //! \param NSave          Optional pointer for saving norm vector
+    //! \param bfg            Optional band-forming gradient (ASTFVM only)
+    //! \param csD            Optional cosedimenting data (ASTFVM only)
+    //!
+    //! For data sets whose mesh type is ASTFVM the simulations are computed
+    //! by US_LammAstfvm (with the band-forming gradient and cosedimenting
+    //! data, if given) in place of US_Astfem_RSA, and are not cached.
+    //!
+    //! With debug text "SimFloatNNLS=on" (see float_nnls) A, B and the
+    //! concentrations are floats and the NNLS is the float one;  sim_data,
+    //! the residuals, the noise and the variance are computed in double.
     void calc_residuals( int, int, Simulation&, bool = false,
                          QVector< double >* = 0, QVector< double >*  = 0,
                          QVector< double >* = 0,
                          US_Math_BF::Band_Forming_Gradient* = nullptr,
                          US_LammAstfvm::CosedData* = nullptr );
 
+    //! \brief Variance and concentrations of a few solutes from the normal
+    //!        equations (a fast calc_residuals for small solute sets)
+    //!
+    //! The Gram matrix G = A'A and c = A'b of the simulations A and the data
+    //! b are summed directly from the simulations;  the concentrations are
+    //! the NNLS solution of min |Rx - d| with G = R'R (Cholesky) and
+    //! R'd = c, which equals the NNLS solution of min |Ax - b|;  the variance
+    //! is (b'b - 2x'c + x'Gx) / N.  No A matrix, simulation sum or residuals
+    //! are built:  sim_vals.sim_data and sim_vals.residuals are not set.
+    //! Results agree with calc_residuals to rounding (about 1e-10 relative).
+    //!
+    //! Only the plain case is handled:  standard s,k solutes (solute type 0,
+    //! no zsolutes), no TI or RI noise, no Tikhonov regularization, no band
+    //! forming, no data at or above the OD limit, loaded time states, and a
+    //! well-conditioned G.  Otherwise nothing is changed and false is
+    //! returned:  call calc_residuals instead.
+    //! \param offset         Starting data-sets offset
+    //! \param dataset_count  Number of data sets for which to solve
+    //! \param sim_vals       Simulation (input solutes;  output solutes with
+    //!                       non-zero concentration, variance, variances)
+    //! \returns              Flag whether calculated
+    bool        calc_variance_normal( int, int, Simulation& );
+
     //! \brief Set a flag so that the worker aborts at the earliest opportunity
     void abort_work    ( void );
+
+    //! \brief Whether a simulation failed (calculate() returned an error),
+    //!        which stopped the work:  the results are not a valid fit, and
+    //!        calc_residuals() then sets the variance, and the variance of
+    //!        each data set, to NaN
+    bool        solve_failed( void ) const;
+
+    //! \brief Reuse simulations from a cache, and store new ones in it
+    //! \param cache  Cache shared with other threads (or 0, the default,
+    //!               for none); it must outlive the calc_residuals calls.
+    //!               A cache in float mode turns on the rounding of
+    //!               simulations to float precision, as it stores them.
+    void        set_sim_cache( US_SimCache* cache )
+    {
+       simcache = cache;
+
+       if ( cache != nullptr && cache->float_mode() )
+       {
+          simfloat = true;
+       }
+    }
 
   signals:
     //! \brief emit a signal that includes a progress step count
@@ -199,65 +318,55 @@ class US_UTIL_EXTERN US_SolveSim : public QObject
     int                noisflag;      // Calc-noise flag (0-3 for no|ti|ri|both)
     int                dbg_level;     // Debug level
     bool               dbg_timing;    // Flag whether to print timings
-    bool               abort;         // Flag to abort at next opportunity
+    std::atomic<bool>  abort{ false }; // Flag to abort at next opportunity
+    std::atomic<bool>  sim_failed{ false }; // Flag that a simulation failed
     bool               calc_ti;       // Calculate-TI-noise flag
     bool               calc_ri;       // Calculate-RI-noise flag
     bool               banddthr;      // Band-forming data threshold peak enhance
     QDateTime          startCalc;     // Start calc time for elapsed time prints
 
-  private slots:
-    // Compute "a~", the average experiment signal at each time
-    void compute_a_tilde   ( QVector< double >&, const QVector< double >& );
+    US_SimCache*       simcache; // Simulation cache (or 0)
+    bool                    simfloat; // Flag to round simulations to float precision
+    bool                    nnlsfloat; // Flag to solve the NNLS in float precision
 
-    // Compute "L~s", the average signal at each radius
-    void compute_L_tildes  ( int, int,
-                                          QVector< double >&, 
-                                          const QVector< double >& );
+    // Band-forming gradient and cosedimenting data of the current
+    //  calc_residuals (used by ASTFVM simulations;  may be 0)
+    US_Math_BF::Band_Forming_Gradient* cur_bfg = nullptr;
+    US_LammAstfvm::CosedData*          cur_csD = nullptr;
 
-    // Compute "L~", the average model signal at each radius
-    void compute_L_tilde   ( QVector< double >&,
-                                          const QVector< double >& );
+    // calc_residuals with A, B and the concentrations of type T (double, or
+    //  float for nnlsfloat)
+    template <class T> void calc_residuals_t( int, int, Simulation&, bool, QVector<double>*, QVector<double>*, QVector<double>* );
 
-    // Compute "L" 
-    void compute_L         ( int, int,
-                                          QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >& );
+    // Data set key of the simulation cache, kept with the parameter values
+    // that the simulator may change (so the key is renewed when they do)
+    class DsetKey
+    {
+       public:
+          const DataSet*               dset;
+          const US_DataIO::EditedData* edata;
+          const void*                  tsobj;
+          int                          nspeeds;
+          int                          nsimprofs;
+          bool                         sim;
+          QByteArray                   key;
+    };
+    QList<DsetKey> dskeys; // Data set keys of a calc_residuals
 
-    // Compute "small_a" and "small_b" matrices for RI noise
-    void ri_small_a_and_b  ( int, int, int,
-                                          QVector< double >&,
-                                          QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >& );
+    // Simulate a single-component model for a data set, or get the
+    //  simulation from the cache (in float form with simfloat);  returns
+    //  the cache key (if any)
+    QByteArray     simulate( US_Model&, DataSet*, US_DataIO::EditedData*, US_SimCache::Sim& );
 
-    // Compute "small_a" and "small_b" matrices for TI noise
-    void ti_small_a_and_b  ( int, int, int,
-                                          QVector< double >&,
-                                          QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >& );
+    // Band forming:  hold a simulation within the thresholds (it becomes a
+    //  simulation of its own, in double form);  returns flag if all-zero
+    bool           threshold_sim( US_SimCache::Sim& );
 
-    // Compute "L_bar"
-    void compute_L_bar     ( QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >& );
+    // Mark the results invalid (NaN variance, one NaN variance per data
+    //  set) if a simulation failed
+    void           mark_failed_solve( Simulation&, int );
 
-    // Compute "a_bar"
-    void compute_a_bar     ( QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >& );
-
-    // Compute "L_bar-s"
-    void compute_L_bars    ( int, int, int, int, 
-                                         QVector< double >&,
-                                          const QVector< double >&,
-                                          const QVector< double >& );
-
+ private slots:
     // Set a model component attribute value
     void set_comp_attr     ( US_Model::SimulationComponent&,
                              US_Solute&, int );

@@ -1,14 +1,15 @@
 //! \file us_abstractrotor_gui.cpp
 
 #include "us_abstractrotor_gui.h"
-#include "us_settings.h"
-#include "us_license_t.h"
-#include "us_util.h"
 #include "us_db2.h"
-#include "us_widgets.h"
-#include "us_license.h"
+#include "us_db_provider.h"
 #include "us_gui_settings.h"
-#include "us_passwd.h"
+#include "us_license.h"
+#include "us_license_t.h"
+#include "us_notify.h"
+#include "us_settings.h"
+#include "us_util.h"
+#include "us_widgets.h"
 
 US_AbstractRotorGui::US_AbstractRotorGui(
      bool signal_wanted,
@@ -45,16 +46,14 @@ void US_AbstractRotorGui::setupGui( int select_db_disk )
    top->addWidget( lbl_bannerDB, row++, 0, 1, 2 );
 
    disk_controls = new US_Disk_DB_Controls( select_db_disk );
-   connect( disk_controls, SIGNAL( changed       ( bool ) ),
-                           SLOT  ( source_changed( bool ) ) );
+   connect( disk_controls, &US_Disk_DB_Controls::changed, this, &US_AbstractRotorGui::source_changed );
    top->addLayout( disk_controls, row++, 0, 1, 2 );
 
 
    QLabel* lbl_lab = us_label( tr( " Please select a Rotor Type: " ) );
    top->addWidget( lbl_lab, row, 0, 1, 1 );
    cb_rotors = us_comboBox();
-   connect( cb_rotors, SIGNAL( activated ( int ) ),      // Only if the user has changed it
-                       SLOT  ( showDetails( int ) ) );
+   connect( cb_rotors, qOverload<int>(&QComboBox::activated), this, &US_AbstractRotorGui::showDetails); // Only if the user has changed it
    top->addWidget( cb_rotors, row++, 1, 1, 1 );
 
    if(!loadAbstractRotors())
@@ -86,19 +85,19 @@ void US_AbstractRotorGui::setupGui( int select_db_disk )
    top->addWidget( le_serialNumber, row++, 1);
 
    pb_help = us_pushbutton( tr( "Help" ) );
-   connect( pb_help, SIGNAL( clicked() ), this, SLOT( help() ) );
+   connect( pb_help, &QAbstractButton::clicked, this, &US_AbstractRotorGui::help );
    top->addWidget( pb_help, row, 0 );
 
    pb_reset = us_pushbutton( tr( "Reset" ) );
-   connect( pb_reset, SIGNAL( clicked() ), this, SLOT( reset() ) );
+   connect( pb_reset, &QAbstractButton::clicked, this, &US_AbstractRotorGui::reset );
    top->addWidget( pb_reset, row++, 1 );
 
    pb_close = us_pushbutton( tr( "Cancel" ) );
-   connect( pb_close, SIGNAL( clicked() ), this, SLOT( close() ) );
+   connect( pb_close, &QAbstractButton::clicked, this, &QWidget::close );
    top->addWidget( pb_close, row, 0 );
 
    pb_accept = us_pushbutton( tr( "Add Rotor" ) );
-   connect( pb_accept, SIGNAL( clicked() ), this, SLOT( select() ) );
+   connect( pb_accept, &QAbstractButton::clicked, this, &US_AbstractRotorGui::select );
    top->addWidget( pb_accept, row, 1 );
 }
 
@@ -117,9 +116,7 @@ void US_AbstractRotorGui::source_changed( bool db )
 
    if ( db && ( DB.size() < 5 ) )
    {
-      QMessageBox::warning( this,
-         tr( "Attention" ),
-         tr( "There is no default database set." ) );
+      US_Notify::warning( this, tr( "Attention" ), tr( "There is no default database set." ) );
    }
 
    emit use_db( db );
@@ -139,21 +136,18 @@ bool US_AbstractRotorGui::loadAbstractRotors( void )
    // Get ID's for the abstract rotors we have
    if ( disk_controls->db() )
    {
-      US_Passwd pw;
-      QString masterPW = pw.getPasswd();
-      US_DB2 db( masterPW );
-     
-      if ( db.lastErrno() != IUS_DB2::OK )
+      auto db = US_DBProvider::open();
+
+      if ( db->lastErrno() != IUS_DB2::OK )
       {
-         connect_error( db.lastError() );
+         connect_error( db->lastError() );
          return( false );
       }
      
       // Get information about all the abstract rotors
-      if ( US_Rotor::readAbstractRotorsDB( abstractRotorList, &db ) == US_Rotor::NOT_FOUND )
+      if ( US_Rotor::readAbstractRotorsDB( abstractRotorList, db.get() ) != US_Rotor::ROTOR_OK )
       {
-         QMessageBox::warning( this, tr( "Database Problem" ),
-            tr( "Could not read abstract rotor information \n" ) );
+         US_Notify::warning( this, tr( "Database Problem" ), tr( "Could not read abstract rotor information \n" ) );
          return( false );
       }
    }
@@ -164,8 +158,7 @@ bool US_AbstractRotorGui::loadAbstractRotors( void )
       // Add function to check the disk in us_rotor.
       if ( US_Rotor::readAbstractRotorsDisk( abstractRotorList ) == US_Rotor::NOT_FOUND )
       {
-         QMessageBox::warning( this, tr( "Local Disk Problem" ),
-            tr( "Could not read abstract rotor information\n" ) );
+         US_Notify::warning( this, tr( "Local Disk Problem" ), tr( "Could not read abstract rotor information\n" ) );
          return( false );
       }
    }
@@ -217,8 +210,8 @@ void US_AbstractRotorGui::select()
    // First double-check if the user has filled out name and serial
    if ( le_name->text().isEmpty() || le_serialNumber->text().isEmpty() )
    {
-      QMessageBox::warning( this, tr( "Please provide the missing information:" ),
-                        tr( "Please provide both a rotor name and serial number"));
+      US_Notify::warning(
+         this, tr( "Please provide the missing information:" ), tr( "Please provide both a rotor name and serial number" ) );
       return;
    }
 
@@ -237,8 +230,7 @@ void US_AbstractRotorGui::select()
 
 void US_AbstractRotorGui::connect_error( const QString& error )
 {
-   QMessageBox::warning( this, tr( "Connection Problem" ),
-         tr( "Could not connect to database \n" ) + error );
+   US_Notify::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + error );
 }
 
 // Function to change the current rotor

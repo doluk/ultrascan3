@@ -18,93 +18,88 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
   // (probably anything over 12pt).
 
 
-  const int width = 5 * pushbutton + 4 * widget_spacing;
+  const int width = 5 * pushbutton + 4 * spacing;
 
-  int xpos = widget_spacing;
-  int ypos = widget_spacing;
+  int xpos = spacing;
+  int ypos = spacing;
 
   // Banner
   QLabel* banner = us_banner( 
      tr( "Please enter all fields" ) );
 
   banner->setGeometry( 
-      QRect( xpos, ypos, width, widget_spacing + rowHeight ) );
+      QRect( xpos, ypos, width, spacing + rowHeight ) );
 
   // Row 1 - Name
-  ypos += rowHeight + 2 * widget_spacing;
+  ypos += rowHeight + 2 * spacing;
 
   QLabel* firstname = us_label( tr( "Name (first, last):" ), 0, QFont::Bold );
   firstname->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += buttonw + widget_spacing;
+  xpos += buttonw + spacing;
 
   le_firstname = us_lineedit( "" );
   le_firstname->setGeometry( xpos, ypos, half_buttonw, rowHeight );
 
-  connect( le_firstname, SIGNAL( textChanged     ( const QString& ) ), 
-                         SLOT  ( update_firstname( const QString& ) ) );
+  connect( le_firstname, &QLineEdit::textChanged, this, &US_License::update_firstname );
 
-  xpos += half_buttonw + widget_spacing;
+  xpos += half_buttonw + spacing;
 
   QLabel* comma = new QLabel( ",", this );
   comma->setGeometry( xpos, ypos, 10, rowHeight );
 
-  xpos += widget_spacing + 10;
+  xpos += spacing + 10;
 
   le_lastname = us_lineedit( "" );
   le_lastname->setGeometry( xpos, ypos, half_buttonw, rowHeight );
   
-  connect( le_lastname, SIGNAL( textChanged    ( const QString& ) ), 
-                        SLOT  ( update_lastname( const QString& ) ) );
+  connect( le_lastname, &QLineEdit::textChanged, this, &US_License::update_lastname );
 
   // Row 2 - Email
-  xpos  = widget_spacing;
-  ypos += rowHeight + widget_spacing;
+  xpos  = spacing;
+  ypos += rowHeight + spacing;
 
   QLabel* email = us_label( tr( "E-mail Address:" ), 0, QFont::Bold );
   email->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += buttonw + widget_spacing;
+  xpos += buttonw + spacing;
 
   le_email = us_lineedit( "" );
   le_email->setGeometry( xpos, ypos, full_buttonw, rowHeight );
-  connect( le_email, SIGNAL( textChanged ( const QString& ) ), 
-                     SLOT  ( update_email( const QString& ) ) );
+  connect( le_email, &QLineEdit::textChanged, this, &US_License::update_email );
 
   // Row 3 - Institution
-  xpos = widget_spacing;
-  ypos += rowHeight + widget_spacing;
+  xpos = spacing;
+  ypos += rowHeight + spacing;
 
   QLabel* institution = us_label( tr("Institution:" ), 0, QFont::Bold );
   institution->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += widget_spacing + buttonw;
+  xpos += spacing + buttonw;
 
   le_institution = us_lineedit( "" );
   le_institution->setGeometry( xpos, ypos, full_buttonw, rowHeight );
-  connect( le_institution, SIGNAL( textChanged       ( const QString& ) ), 
-                           SLOT  ( update_institution( const QString& ) ) );
+  connect( le_institution, &QLineEdit::textChanged, this, &US_License::update_institution );
 
   // Row 5 - City/State/Zip
-  xpos = widget_spacing;
-  ypos += rowHeight + widget_spacing;
+  xpos = spacing;
+  ypos += rowHeight + spacing;
 
   QLabel* city = us_label( tr( "City:" ), 0, QFont::Bold );
   city->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += widget_spacing + buttonw;
+  xpos += spacing + buttonw;
 
   le_city = us_lineedit( "" );
   le_city->setGeometry( xpos, ypos, buttonw, rowHeight );
-  connect( le_city, SIGNAL( textChanged( const QString& ) ), 
-                    SLOT  ( update_city( const QString& ) ) );
+  connect( le_city, &QLineEdit::textChanged, this, &US_License::update_city );
 
-  xpos += buttonw + widget_spacing;
+  xpos += buttonw + spacing;
 
   QLabel* lb_state = us_label( tr( "State:" ), 0, QFont::Bold );
   lb_state->setGeometry( xpos, ypos, smallColumn, rowHeight );
 
-  xpos += smallColumn + widget_spacing;
+  xpos += smallColumn + spacing;
 
   cbb_state = us_comboBox();
   states << "NON-US" << "AL" << "AR" << "AZ" << "CA" << "CO" << "CT"
@@ -120,10 +115,9 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
 
   state = "NON-US"; // Initialize
   cbb_state->setGeometry( xpos, ypos, mediumColumn, rowHeight );
-  connect( cbb_state, SIGNAL( currentIndexChanged( const QString& ) ), 
-                      SLOT  ( update_state       ( const QString& ) ) );
+  connect( cbb_state, &QComboBox::currentTextChanged, this, &US_License::update_state );
 
-  xpos += mediumColumn + widget_spacing + 10; // Adjust
+  xpos += mediumColumn + spacing + 10; // Adjust
 
   //xpos  = spacing;
  // ypos += rowHeight + spacing;
@@ -135,7 +129,7 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
   QLabel* lb_licensetype = us_label( tr( "License:" ), 0, QFont::Bold );
   lb_licensetype->setGeometry( xpos, ypos, smallColumn, rowHeight );
 
-  xpos += smallColumn + widget_spacing;
+  xpos += smallColumn + spacing;
 
   cbb_licensetype = us_comboBox();
   types << "academic" << "commercial";
@@ -143,27 +137,26 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
   licensetype = "academic";  // Initialize
   cbb_licensetype->setGeometry( xpos, ypos, mediumColumn, rowHeight );
   
-  connect( cbb_licensetype, SIGNAL( currentIndexChanged( const QString& ) ), 
-                            SLOT  ( update_licensetype ( const QString& ) ) );
+  connect( cbb_licensetype, &QComboBox::currentTextChanged, this, &US_License::update_licensetype );
   
-  xpos  = widget_spacing;
-  ypos += rowHeight + widget_spacing;
+  xpos  = spacing;
+  ypos += rowHeight + spacing;
 
   QLabel* status = us_banner( tr( "License Status" ) );
-  status->setGeometry( QRect( xpos, ypos, width, widget_spacing + rowHeight ) );
+  status->setGeometry( QRect( xpos, ypos, width, spacing + rowHeight ) );
 
 
   // Very light gray, for read-only line edits
   QPalette gray = US_GuiSettings::readonlyColor();
 
   // Row 7 - Platform
-  xpos  = widget_spacing;
-  ypos += rowHeight + 2 * widget_spacing;
+  xpos  = spacing;
+  ypos += rowHeight + 2 * spacing;
 
   lbl_platform = us_label( "Platform / OS:", 0, QFont::Bold );
   lbl_platform->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += buttonw + widget_spacing;
+  xpos += buttonw + spacing;
 
   le_platform = us_lineedit( "", 0 );
   le_platform->setPalette ( gray );
@@ -171,13 +164,13 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
   le_platform->setGeometry( xpos, ypos, full_buttonw, rowHeight );
 
   // Row 8 - Expiration
-  xpos  = widget_spacing;
-  ypos += rowHeight + widget_spacing;
+  xpos  = spacing;
+  ypos += rowHeight + spacing;
   
   lbl_expiration = us_label( "Expiration:", 0, QFont::Bold );
   lbl_expiration->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += buttonw + widget_spacing;
+  xpos += buttonw + spacing;
 
   le_expiration = us_lineedit( "", 0 );
   le_expiration->setPalette ( gray );
@@ -185,13 +178,13 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
   le_expiration->setGeometry( xpos, ypos, full_buttonw, rowHeight );
 
   // Row 9 - Version
-  xpos  = widget_spacing;
-  ypos += rowHeight + widget_spacing;
+  xpos  = spacing;
+  ypos += rowHeight + spacing;
 
   lbl_valid = us_label( "UltraScan III Version:", 0, QFont::Bold );
   lbl_valid->setGeometry( xpos, ypos, buttonw, rowHeight );
 
-  xpos += buttonw + widget_spacing;
+  xpos += buttonw + spacing;
 
   le_registration = us_lineedit( "", 0 );
   le_registration->setPalette ( gray );
@@ -199,12 +192,12 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
   le_registration->setGeometry( xpos, ypos, full_buttonw, rowHeight );
 
   // Row 10 - Pushbuttons
-  xpos  = widget_spacing + pushbutton + widget_spacing;
-  ypos += widget_spacing + rowHeight;
+  xpos  = spacing + pushbutton + spacing;
+  ypos += spacing + rowHeight;
   
   pb_update = us_pushbutton( tr( "Register" ) );
   pb_update->setGeometry( xpos, ypos, pushbutton, rowHeight );
-  connect( pb_update, SIGNAL( clicked() ), SLOT( update() ) );
+  connect( pb_update, &QPushButton::clicked, this, &US_License::update );
 
   QString error;
   QString validMsg;
@@ -221,21 +214,21 @@ US_License::US_License( QWidget* parent, Qt::WindowFlags flags )
         break;
   }
 
-  xpos += pushbutton + widget_spacing;
+  xpos += pushbutton + spacing;
 
   pb_help = us_pushbutton( tr( "Help" ) );
   pb_help->setGeometry( xpos, ypos, pushbutton, rowHeight );
-  connect( pb_help, SIGNAL( clicked() ), SLOT( help() ) );
+  connect( pb_help, &QPushButton::clicked, this, &US_License::help );
 
-  xpos += pushbutton + widget_spacing;
+  xpos += pushbutton + spacing;
 
   pb_cancel = us_pushbutton( tr( "Close" ) );
   pb_cancel->setGeometry( xpos, ypos, pushbutton, rowHeight );
-  connect( pb_cancel, SIGNAL( clicked() ), SLOT( close() ) );
+  connect( pb_cancel, &QPushButton::clicked, this, &QWidget::close );
 
   // Finish up
   ypos += 30;    
-  setMinimumSize( widget_spacing + width + widget_spacing, ypos );
+  setMinimumSize( spacing + width + spacing, ypos );
 
   updating_email = false;
   load_current();
@@ -390,18 +383,51 @@ void US_License::update_screen( void )
 
 void US_License::update( void )
 {
-  if ( firstname   == ""  ||
-       lastname    == ""  ||
-       institution == ""  ||
-       state       == ""  ||
-       email       == ""  )
-  {
-    QMessageBox::information ( this, 
-      tr( "Request Error" ),
-      tr( "Your request is incomplete.\n"
-          "Please fill out all requested information." ) );
+   // The registration scripts refuse a request with any of these empty
+   QStringList missing;
 
-    return;
+   if ( firstname.isEmpty() )
+   {
+      missing << tr( "First name" );
+   }
+   if ( lastname.isEmpty() )
+   {
+      missing << tr( "Last name" );
+   }
+   if ( email.isEmpty() )
+   {
+      missing << tr( "E-mail Address" );
+   }
+   if ( institution.isEmpty() )
+   {
+      missing << tr( "Institution" );
+   }
+   if ( city.isEmpty() )
+   {
+      missing << tr( "City" );
+   }
+   if ( state.isEmpty() )
+   {
+      missing << tr( "State" );
+   }
+
+   if ( !missing.isEmpty() )
+   {
+      QMessageBox::information( this,
+                                tr( "Request Error" ),
+                                tr( "Your request is incomplete.\n"
+                                    "Please fill in: %1." )
+                                   .arg( missing.join( ", " ) ) );
+
+      return;
+   }
+
+  // Nothing is sent or saved unless the registration server can be reached.
+  // This comes before the e-mail-change question, so nobody is asked to
+  // confirm a change that cannot be sent.
+  if ( !server_reachable() )
+  {
+     return;
   }
 
   // If the email address has changed, just do a normal request.
@@ -435,27 +461,12 @@ void US_License::update( void )
     request();
     return;
   }
-  
-  // Form request
-  QString req     = "firstname="    + firstname 
-                  + "&lastname="    + lastname
-                  + "&institution=" + institution
-                  + "&address="     + address
-                  + "&city="        + city
-                  + "&state="       + state
-                  + "&zip="         + zip
-                  + "&phone="       + phone
-                  + "&email="       + email
-                  + "&os="          + OS
-                  + "&platform="    + PLATFORM
-                  + "&version="     + US_Version
-                  + "&licensetype=" + licensetype;
+
 //qDebug() << "requesting update";
   // Send request
   QString url     = "https://ultrascan.aucsolutions.com/update-license-new.php";
-  US_HttpPost* transmit = new US_HttpPost( url, req );
-  connect( transmit, SIGNAL( US_Http_post_response( const QString& ) ),
-           this,     SLOT  ( update_response      ( const QString& ) ) );
+  US_HttpPost* transmit = new US_HttpPost( url, form_data() );
+  connect( transmit, &US_HttpPost::US_Http_post_response, this, &US_License::update_response );
 }
 
 // Process response
@@ -464,7 +475,21 @@ void US_License::update_response( const QString& response )
   QStringList data = response.split( "-" );
 
   int error = data[ 0 ].toInt();
-  if ( error == 0 )
+
+  // 5: the server has no record of this email.  If the saved registration
+  // is still pending (12 entries: saved by request(), no key yet), its
+  // request never succeeded (refused, or lost to a network error), so send
+  // the request again.  Otherwise every later attempt with this address
+  // would end here.  The size is tested directly, because isValid() reports
+  // a pending record from another platform or OS as BadPlatform or BadOS.
+  if ( error == 5 && US_Settings::license().size() == 12 )
+  {
+     request();
+     return;
+  }
+
+  // 0 comes with a key and an expiration; a shorter reply is an error
+  if ( error == 0 && data.size() >= 3 )
   {
     validation = data[ 1 ];
     expiration = data[ 2 ];
@@ -492,38 +517,23 @@ void US_License::update_response( const QString& response )
 void US_License::request( void )
 {
    //qDebug() << "Starting Req";
-  // Form request
-  QString request = "firstname="    + firstname 
-                  + "&lastname="    + lastname
-                  + "&institution=" + institution
-                  + "&address="     + address
-                  + "&city="        + city
-                  + "&state="       + state
-                  + "&zip="         + zip
-                  + "&phone="       + phone
-                  + "&email="       + email
-                  + "&os="          + OS
-                  + "&platform="    + PLATFORM
-                  + "&version="     + US_Version
-                  + "&licensetype=" + licensetype;
+   // A new request is for this computer (form_data() sends PLATFORM and OS),
+   // whatever a saved record from another one says
+   platform = titleCase( PLATFORM );
+   os       = titleCase( OS );
 
-  // Save partial request
-  QStringList license;
-  license << lastname              << firstname 
-          << institution           << address 
-          << city                  << state                 
-          << zip                   << phone       
-          << email                 << platform.toLower() 
-          << os.toLower()          << version;   
- 
-  US_Settings::set_license( license );
+   // Save partial request
+   QStringList license;
+   license << lastname << firstname << institution << address << city << state << zip << phone << email << platform.toLower()
+           << os.toLower() << version;
 
-  // Send request
-  //qDebug() << "sending: " << request;
-  QString      url      = "https://ultrascan.aucsolutions.com/request-license.php";
-  US_HttpPost* transmit = new US_HttpPost( url, request );
-  connect( transmit, SIGNAL( US_Http_post_response( const QString& ) ),
-           this,     SLOT  ( request_response     ( const QString& ) ) );
+   US_Settings::set_license( license );
+
+   // Send request
+   //qDebug() << "sending: " << form_data();
+   QString      url      = "https://ultrascan.aucsolutions.com/request-license.php";
+   US_HttpPost* transmit = new US_HttpPost( url, form_data() );
+   connect( transmit, &US_HttpPost::US_Http_post_response, this, &US_License::request_response );
 }
 
 void US_License::request_response( const QString& response )
@@ -551,6 +561,27 @@ void US_License::request_response( const QString& response )
      
     return;
   } 
+}
+
+// The body of a registration POST (application/x-www-form-urlencoded).
+// Each value is percent-encoded, so an '&', '=', '+' or '%' in a field
+// reaches the server as typed.  The bytes stay Latin-1, as they were when
+// the values went unencoded, so the server stores what it stored before.
+QString US_License::form_data( void ) const
+{
+   const QStringList names  = { "firstname", "lastname", "institution", "address",  "city",    "state",      "zip",
+                                "phone",     "email",    "os",          "platform", "version", "licensetype" };
+   const QStringList values = { firstname, lastname, institution, address,  city,       state,      zip,
+                                phone,     email,    OS,          PLATFORM, US_Version, licensetype };
+   QStringList       items;
+
+   Q_ASSERT( names.size() == values.size() );
+   for ( int i = 0; i < names.size(); i++ )
+   {
+      items << names[i] + "=" + QString::fromLatin1( values[i].toLatin1().toPercentEncoding() );
+   }
+
+   return items.join( "&" );
 }
 
 bool US_License::save( void )
@@ -616,4 +647,73 @@ QString US_License::trim( const QString& st )
    return s;
 }
 
+// Can the registration server be reached on port 443 (HTTPS)?  This asks for
+// the small static file the main window reads its notices from, the same way
+// US_HttpPost sends a registration: through the same proxy, with the same TLS
+// settings.  Any HTTP answer means the port is open, a redirect included.
+// Otherwise the user is told why, and update() stops before anything is sent
+// or saved.  It also stops, without a message, if the dialog was closed
+// during the check.
+bool US_License::server_reachable( void )
+{
+   const int         timeout_s = 15;
+   const QUrl        url( "https://ultrascan.aucsolutions.com/notices.json" );
+   QNetworkRequest   request( url );
+   QSslConfiguration conf = request.sslConfiguration();
 
+   conf.setPeerVerifyMode( QSslSocket::VerifyNone ); // as in US_HttpPost
+   request.setSslConfiguration( conf );
+   // Qt 6 follows redirects by default; the server's own answer is enough
+   request.setAttribute( QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy );
+
+   QNetworkAccessManager manager;
+   QEventLoop            loop;
+   QTimer                timer;
+   QNetworkReply*        reply   = manager.head( request );
+   const bool            visible = isVisible();
+
+   timer.setSingleShot( true );
+   connect( &timer, &QTimer::timeout, reply, &QNetworkReply::abort );
+   connect( reply, &QNetworkReply::finished, &loop, &QEventLoop::quit );
+   timer.start( timeout_s * 1000 );
+
+   // The loop holds back clicks and key presses and delivers them when it
+   // ends.  They then reach a disabled dialog, which drops them, so another
+   // click on Register cannot start a second request.
+   setEnabled( false );
+   QApplication::setOverrideCursor( Qt::WaitCursor );
+   if ( !reply->isFinished() )
+   {
+      loop.exec( QEventLoop::ExcludeUserInputEvents );
+   }
+   QCoreApplication::processEvents();
+   QApplication::restoreOverrideCursor();
+   setEnabled( true );
+
+   const bool closed    = visible && !isVisible();
+   const bool reachable = !closed && reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).isValid();
+
+   if ( !reachable && !closed )
+   {
+      // Only the timer aborts the request
+      const QString why = reply->error() == QNetworkReply::OperationCanceledError
+                             ? tr( "No answer within %1 seconds." ).arg( timeout_s )
+                             : reply->errorString();
+
+      QMessageBox::warning( this,
+                            tr( "Connection Error" ),
+                            tr( "UltraScan cannot reach the registration server\n"
+                                "%1 on port %2 (HTTPS):\n"
+                                "%3\n\n"
+                                "Nothing has been sent or saved.\n\n"
+                                "Please check your network connection and try again.  "
+                                "If this keeps happening, a firewall or proxy may be "
+                                "blocking outgoing HTTPS to %1; your network "
+                                "administrator must allow it, at least temporarily, "
+                                "to obtain or renew the license." )
+                               .arg( url.host(), QString::number( url.port( 443 ) ), why ) );
+   }
+
+   delete reply;
+   return reachable;
+}

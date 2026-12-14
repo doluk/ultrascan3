@@ -4,6 +4,24 @@
 
 #include "us_extern.h"
 
+#include <QSettings>
+
+//! \brief UltraScan settings with an optional directory override.
+//!
+//! Use instead of QSettings( US3, "UltraScan" ). US3_SETTINGS_ROOT selects
+//! an INI store in that directory; otherwise, use the native user store.
+//! INI format allows isolation on macOS and Windows, where setPath cannot
+//! relocate native stores. Set the override before first use; it is cached
+//! for the process lifetime.
+class US_UTIL_EXTERN US_SettingsStore : public QSettings
+{
+  public:
+    US_SettingsStore( void );
+
+    //! \brief The format this process resolved to, native unless overridden.
+    static QSettings::Format format( void );
+};
+
 //! \brief Fetch and set values via QSettings.  All functions are static.
 class US_UTIL_EXTERN US_Settings
 {
@@ -51,6 +69,33 @@ class US_UTIL_EXTERN US_Settings
     //! \brief Get the base directory in which ./bin apps reside
     static QString     appBaseDir();
 
+    //! \brief Locate the Qt Assistant executable used for help.
+    //!
+    //! Uses Assistant bundled in appBaseDir()/bin when present; otherwise
+    //! the Qt installation this program is linked against.
+    //! \param error If non-null, receives the reason when no path is returned.
+    //! \param searched If non-null, receives every location examined.
+    //! \return The executable path, or an empty string on failure.
+    static QString            assistantPath( QString* error = nullptr, QStringList* searched = nullptr );
+
+    //! \brief Resolve Qt Assistant from explicit directories.
+    //!
+    //! Bundled directories are examined first. A bundled candidate that
+    //! exists but is not an executable file is an error; the Qt directories
+    //! are then not searched.
+    static QString            resolveAssistant( const QStringList& bundledDirs,
+                                                const QStringList& qtDirs,
+                                                QString*           error    = nullptr,
+                                                QStringList*       searched = nullptr );
+
+    //! \brief Assistant executable paths relative to a directory, in
+    //! preference order, for this platform.
+    static QStringList        assistantNames();
+
+    //! \brief Existing directories of the linked Qt installation searched
+    //! for Assistant.
+    static QStringList        assistantQtDirs();
+
     //! \brief Get work base directory for archive,results,reports.etc
     static QString     workBaseDir();
     //! \brief Set the work base directory for archive,results,reports.etc
@@ -69,6 +114,10 @@ class US_UTIL_EXTERN US_Settings
     static QByteArray  UltraScanPW( void );
     //! \brief Set the cryptographic hash of the master password
     static void        set_UltraScanPW( const QByteArray& );
+    //! \brief Get the format of the master password hash (1 when unrecorded)
+    static int                UltraScanPWFormat( void );
+    //! \brief Set the format of the master password hash
+    static void               set_UltraScanPWFormat( int );
 
     // Misc
     
@@ -76,6 +125,9 @@ class US_UTIL_EXTERN US_Settings
     static double      tempTolerance( void );
     //! \brief Set the temperature tolerance for runs
     static void        set_tempTolerance( double );
+
+    //! \brief Get the set-speed rounding resolution in RPM
+    static double      speedResolution( void );
 
     //! \brief Get the Beckman Bug flag
     static bool        beckmanBug( void );
@@ -86,6 +138,17 @@ class US_UTIL_EXTERN US_Settings
     static int         default_data_location( void );
     //! \brief Set the default data  setting
     static void        set_default_data_location( int );
+
+    //! \brief Override the default data location for this process only,
+    //! without persisting it. Takes precedence over the stored setting;
+    //! lets concurrent headless runs use --no-db without racing on or
+    //! permanently changing the user's stored setting.
+    static void               set_default_data_location_override( int );
+    //! \brief Clear the process-only default data location override.
+    static void               clear_default_data_location_override( void );
+
+    //! Return the process-only override, or -1 when no override is active.
+    static int                default_data_location_override( void );
 
     //! \brief Get the US_Debug setting
     static int         us_debug( void );
@@ -107,14 +170,30 @@ class US_UTIL_EXTERN US_Settings
     //! \brief Set the last set investigator ID
     static void        set_us_inv_ID( int );
 
-    //! \brief Get the Debug text setting as a string list
+    //! \brief Get the effective Debug text setting as a string list
+    //!        (user entries merged over installation defaults in desktop builds;
+    //!        process-local effective list in NO_DB builds)
     static QStringList debug_text(     void );
+    //! \brief Get the raw user Debug text entries without installation defaults
+    static QStringList        debug_text_user();
+    //! \brief Get the resolved installation default Debug text entries
+    static QStringList        debug_text_defaults();
+    //! \brief Clear the cached installation default Debug text entries so they
+    //!        are reloaded on next access
+    static void               reload_debug_defaults();
     //! \brief Get a flag if given string matches any in debug text
     static bool        debug_match(    QString );
     //! \brief Get the string value for a match in debug_text
     static QString     debug_value(    QString );
     //! \brief Set the Debug text setting as a string list
     static void        set_debug_text( QStringList );
+    //! \brief Use a fixed, already resolved Debug text list for the rest of
+    //!        this process (e.g. a us_mpi_analysis job's list):  debug_text()
+    //!        returns it as is, without merging installation defaults, and
+    //!        nothing is saved to the user's settings
+    static void               set_debug_text_session( const QStringList& resolved );
+    //! \brief Return to the saved (and default) Debug text lists
+    static void               clear_debug_text_session();
 
     //! \brief Get the advanced level setting
     static int         advanced_level( void );
@@ -155,7 +234,7 @@ class US_UTIL_EXTERN US_Settings
     //! \brief Set the current stored database connection description
     static void        set_def_xpn_host( const QStringList& );
 
-    // DA status
+    // DA status: accept only COM:0/1 or ACAD:0/1; ignore malformed updates.
     static void set_DA_status( const QString& );
     static bool get_DA_status( const QString& );
 

@@ -62,7 +62,11 @@ class US_GUI_EXTERN US_ModelLoader : public US_WidgetsDialog
       */
       US_ModelLoader( bool, QString&, QList< US_Model >&, QStringList& );
 
+      //! \brief Destructor: closes the database connection, if one was opened
+      ~US_ModelLoader();
+
       void accepted_auto(  QStringList );
+      void accepted_multiple_auto( QStringList );
 
    signals:
       //! \brief A signal to the parent that disk/db selection has changed
@@ -140,6 +144,11 @@ class US_GUI_EXTERN US_ModelLoader : public US_WidgetsDialog
 
       QStringList          mdescrs;
       QStringList          wrunIDs;
+
+      //! \brief Load the selected models into the output arguments
+      //! \return True when every selected model loaded; otherwise
+      //!         the failures are reported and no models are returned
+      bool                 load_selected( void );
 
    private slots:
       /*! \brief Load model at a given index

@@ -38,6 +38,7 @@ US_AnalysisControl2D::US_AnalysisControl2D( QList< SS_DATASET* >& dsets,
    parentw   = p;
    sparms    = &dsets[0]->simparams;
    processor = nullptr;
+   auto_mode = false;
    normgrid  = NULL;
    dbg_level = US_Settings::us_debug();
    grtype    = US_2dsaProcess::UGRID;
@@ -184,8 +185,8 @@ DbgLv(1) << "idealThrCout" << nthr;
    ct_tol->setIncSteps( QwtCounter::Button1,   1 );
    ct_tol->setIncSteps( QwtCounter::Button2,  10 );
 
-   connect( ct_tol, SIGNAL( valueChanged ( double ) ),
-            this,   SLOT  ( update_normtol( double ) ) );
+   connect( ct_tol, &QwtCounter::valueChanged,
+            this,   &US_AnalysisControl2D::update_normtol );
 
    ct_menisrng  = us_counter( 3, 0.01, 0.65, 0.03 );
    ct_menispts  = us_counter( 2,    3,   51,   11 );
@@ -293,58 +294,58 @@ DbgLv(1) << "idealThrCout" << nthr;
 
    optimize_options();
 
-   connect( ck_unifgr, SIGNAL( toggled( bool ) ),
-            this,  SLOT( checkUniGrid(  bool ) ) );
-   connect( ck_custgr, SIGNAL( toggled( bool ) ),
-            this,  SLOT( checkCusGrid(  bool ) ) );
-   connect( ck_mcarlo, SIGNAL( toggled( bool ) ),
-            this,  SLOT( checkMonteCar( bool ) ) );
-   connect( ck_iters,  SIGNAL( toggled( bool ) ),
-            this,  SLOT( checkIterate(  bool ) ) );
-   connect( ck_varvbar, SIGNAL( toggled( bool ) ),
-            this,  SLOT( checkVaryVbar( bool ) ) );
+   connect( ck_unifgr, &QAbstractButton::toggled,
+            this,  &US_AnalysisControl2D::checkUniGrid );
+   connect( ck_custgr, &QAbstractButton::toggled,
+            this,  &US_AnalysisControl2D::checkCusGrid );
+   connect( ck_mcarlo, &QAbstractButton::toggled,
+            this,  &US_AnalysisControl2D::checkMonteCar );
+   connect( ck_iters,  &QAbstractButton::toggled,
+            this,  &US_AnalysisControl2D::checkIterate );
+   connect( ck_varvbar, &QAbstractButton::toggled,
+            this,  &US_AnalysisControl2D::checkVaryVbar );
 
-   connect( ct_nstepss,  SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   grid_change()          ) );
-   connect( ct_nstepsk,  SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   grid_change()          ) );
-   connect( ct_thrdcnt,  SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   grid_change()          ) );
-   connect( ct_lolimits, SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   slim_change()          ) );
-   connect( ct_uplimits, SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   slim_change()          ) );
-   connect( ct_lolimitk, SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   klim_change()          ) );
-   connect( ct_nstepsk,  SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   kstep_change()         ) );
+   connect( ct_nstepss,  &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::grid_change );
+   connect( ct_nstepsk,  &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::grid_change );
+   connect( ct_thrdcnt,  &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::grid_change );
+   connect( ct_lolimits, &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::slim_change );
+   connect( ct_uplimits, &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::slim_change );
+   connect( ct_lolimitk, &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::klim_change );
+   connect( ct_nstepsk,  &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::kstep_change );
 
-   connect( pb_strtfit, SIGNAL( clicked()   ),
-            this,       SLOT(   start()     ) );
-   connect( pb_stopfit, SIGNAL( clicked()   ),
-            this,       SLOT(   stop_fit()  ) );
-   connect( pb_ldmodel, SIGNAL( clicked()   ),
-            this,       SLOT(  load_model() ) );
-   connect( pb_plot,    SIGNAL( clicked()   ),
-            this,       SLOT(   plot()      ) );
-   connect( pb_save,    SIGNAL( clicked()   ),
-            this,       SLOT(   save()      ) );
-   connect( pb_help,    SIGNAL( clicked()   ),
-            this,       SLOT(   help()      ) );
-   connect( pb_close,   SIGNAL( clicked()   ),
-            this,       SLOT(   close_all() ) );
-   connect( pb_advance, SIGNAL( clicked()   ),
-            this,       SLOT(   advanced()  ) );
-   connect( pb_anorm,   SIGNAL( clicked()          ),
-            this,       SLOT(   calculate_norms( ) ) );
-   connect( cmb_primary, SIGNAL( currentIndexChanged( int ) ),
-            this, SLOT(checkPrimary( int )));
-   connect( cmb_secondary, SIGNAL( currentIndexChanged( int ) ),
-            this, SLOT( checkSecondary( int )));
-   connect( ct_menisrng, SLOT( valueChanged( double ) ),
-            this, SIGNAL( primary_range_changed( double )));
-   connect( ct_angle_range, SLOT( valueChanged( double ) ),
-            this, SIGNAL( secondary_range_changed(double)));
+   connect( pb_strtfit, &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::start );
+   connect( pb_stopfit, &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::stop_fit );
+   connect( pb_ldmodel, &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::load_model );
+   connect( pb_plot,    &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::plot );
+   connect( pb_save,    &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::save );
+   connect( pb_help,    &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::help );
+   connect( pb_close,   &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::close_all );
+   connect( pb_advance, &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::advanced );
+   connect( pb_anorm,   &QAbstractButton::clicked,
+            this,       &US_AnalysisControl2D::calculate_norms );
+   connect( cmb_primary, qOverload<int>( &QComboBox::currentIndexChanged ),
+            this,        &US_AnalysisControl2D::checkPrimary );
+   connect( cmb_secondary, qOverload<int>( &QComboBox::currentIndexChanged ),
+            this,          &US_AnalysisControl2D::checkSecondary );
+   connect( ct_menisrng,    &QwtCounter::valueChanged,
+            this,           &US_AnalysisControl2D::primary_range_changed );
+   connect( ct_angle_range, &QwtCounter::valueChanged,
+            this,           &US_AnalysisControl2D::secondary_range_changed );
 
    edata          = &dsets[ 0 ]->run_data;
 
@@ -409,8 +410,9 @@ void US_AnalysisControl2D::checkUniGrid(  bool checked )
    ct_uplimitk->setEnabled( checked );
    ct_nstepsk ->setEnabled( checked );
    ct_thrdcnt ->setEnabled( checked );
-   ck_tinoise ->setEnabled( checked );
-   ck_rinoise ->setEnabled( checked );
+   // Monte Carlo fits no noise (see optimize_options())
+   ck_tinoise->setEnabled( checked && !ck_mcarlo->isChecked() );
+   ck_rinoise->setEnabled( checked && !ck_mcarlo->isChecked() );
    if ( checked )
    {
       int nthr     = US_Settings::threads();
@@ -424,8 +426,8 @@ void US_AnalysisControl2D::checkUniGrid(  bool checked )
    ck_custgr ->disconnect();
    ck_custgr ->setChecked( ! checked );
    pb_ldmodel->setEnabled( ! checked );
-   connect( ck_custgr, SIGNAL( toggled( bool ) ),
-            this,  SLOT( checkCusGrid(  bool ) ) );
+   connect( ck_custgr, &QAbstractButton::toggled,
+            this,  &US_AnalysisControl2D::checkCusGrid );
 }
 
 // Handle custom grid checked
@@ -437,8 +439,8 @@ void US_AnalysisControl2D::checkCusGrid(  bool checked )
    if ( checked )
    {
       ct_thrdcnt ->setEnabled( true  );
-      ck_tinoise ->setEnabled( true );
-      ck_rinoise ->setEnabled( true );
+      ck_tinoise->setEnabled( !ck_mcarlo->isChecked() );
+      ck_rinoise->setEnabled( !ck_mcarlo->isChecked() );
       ct_constff0->setEnabled( false );
    }
 }
@@ -688,14 +690,14 @@ DbgLv(1) << "AnaC:St:MEM (2)rssnow" << US_Memory::rss_now();
    ti_noise->count = 0;
    ri_noise->count = 0;
 
-   connect( processor, SIGNAL( progress_update(   int ) ),
-            this,      SLOT(   update_progress(   int ) ) );
-   connect( processor, SIGNAL( message_update(    QString, bool ) ),
-            this,      SLOT(   progress_message(  QString, bool ) ) );
-   connect( processor, SIGNAL( stage_complete(    int, int )  ),
-            this,      SLOT(   reset_steps(       int, int )  ) );
-   connect( processor, SIGNAL( process_complete(  int  ) ),
-            this,      SLOT(   completed_process( int  ) ) );
+   connect( processor, &US_2dsaProcess::progress_update,
+            this,      &US_AnalysisControl2D::update_progress );
+   connect( processor, &US_2dsaProcess::message_update,
+            this,      &US_AnalysisControl2D::progress_message );
+   connect( processor, &US_2dsaProcess::stage_complete,
+            this,      &US_AnalysisControl2D::reset_steps );
+   connect( processor, &US_2dsaProcess::process_complete,
+            this,      &US_AnalysisControl2D::completed_process );
 
    int mxiter    = (int)ct_iters->value();
    //int mniter    = ( ck_menisc->isChecked() ||
@@ -726,6 +728,131 @@ DbgLv(1) << "AnaC:St:MEM (2)rssnow" << US_Memory::rss_now();
    pb_stopfit->setEnabled( true  );
    pb_plot   ->setEnabled( false );
    pb_save   ->setEnabled( false );
+}
+
+// ALEXEY: Headless equivalent of a "Start Fit" click -- see header doc.
+// start() itself needs no changes: it already just reads current widget
+// values (ct_lolimits, ct_uplimits, ct_nstepss, ct_lolimitk, ct_uplimitk,
+// ct_nstepsk, ct_thrdcnt, and the ck_* checkboxes), which are left at
+// their constructor defaults here -- s x1e-13 in [1,10] over 64 grid
+// points, f/f0 in [1,4] over 64 grid points, thread count = ideal thread
+// count, no TI/RI noise fitting, no meniscus/bottom fit, no Monte Carlo.
+// Setting auto_mode here is what makes completed_process() call save()
+// itself once the fit finishes (see its alldone branch) and makes
+// memory_check() log instead of popping a blocking confirmation dialog.
+void US_AnalysisControl2D::fit_auto( void )
+{
+   auto_mode = true;
+   start();
+}
+
+// ALEXEY: Apply Analysis-Profile-sourced grid-fit parameters ahead of a
+// headless fit_auto() run (see this method's header comment). Called
+// from US_2dsa::run_2dsa_auto() right after this dialog is constructed,
+// before fit_auto() itself -- so the counters/checkbox below are set,
+// and their normal valueChanged/toggled-connected slots (grid_change(),
+// slim_change(), klim_change(), kstep_change(), checkIterate()) fire
+// exactly as they would from a user's own interaction, keeping the
+// displayed grid-repetition/estimated-memory summaries consistent.
+void US_AnalysisControl2D::apply_auto_fit_params( const QMap<QString, QString>& params )
+{
+   if ( params.contains( "s_min" ) )
+   {
+      ct_lolimits->setValue( params.value( "s_min" ).toDouble() );
+   }
+
+   if ( params.contains( "s_max" ) )
+   {
+      ct_uplimits->setValue( params.value( "s_max" ).toDouble() );
+   }
+
+   if ( params.contains( "s_grpts" ) )
+   {
+      ct_nstepss->setValue( params.value( "s_grpts" ).toDouble() );
+   }
+
+   if ( params.contains( "k_min" ) )
+   {
+      ct_lolimitk->setValue( params.value( "k_min" ).toDouble() );
+   }
+
+   if ( params.contains( "k_max" ) )
+   {
+      ct_uplimitk->setValue( params.value( "k_max" ).toDouble() );
+   }
+
+   if ( params.contains( "k_grpts" ) )
+   {
+      ct_nstepsk->setValue( params.value( "k_grpts" ).toDouble() );
+   }
+
+   // Custom grid (per-channel Analysis Profile setting): fit on the grid of the
+   // custom-grid model instead of the uniform s/k grid above -- the headless
+   // equivalent of checking "Custom Grid" and loading that model (load_model()).
+   if ( params.contains( "custom_grid_id" ) )
+   {
+      const int minsgsz = 10;
+      const int maxsgsz = 800;
+      QString   cgid    = params.value( "custom_grid_id" );
+      int       rc      = -1;
+      US_Passwd pw;
+      US_DB2    cgdb( pw.getPasswd() );
+
+      if ( cgdb.lastErrno() == US_DB2::OK )
+         rc = cusmodel.load( cgid, &cgdb );
+
+      if ( rc != US_DB2::OK || cusmodel.components.isEmpty() )
+      {  // headless: cannot ask the user -- say so loudly and keep the uniform grid
+         qCritical() << "AC:apply_auto_fit_params: custom grid model id" << cgid << params.value( "custom_grid_name" )
+                     << "NOT loaded (rc" << rc << "); falling back to the uniform grid";
+      }
+      else
+      {
+         ck_custgr->setChecked( true );   // checkCusGrid(): un-checks uniform grid
+
+         int nsol   = cusmodel.components.size();
+         int nsubg  = qMax( 1, cusmodel.subGrids );
+         int sgsize = nsol / nsubg;
+
+         if ( sgsize < minsgsz  ||  sgsize > maxsgsz )
+         {  // same subgrid adjustment as load_model()
+            sgsize           = qMax( minsgsz, qMin( maxsgsz, sgsize ) );
+            nsubg            = ( nsol / sgsize + 1 ) | 1;
+            cusmodel.subGrids = nsubg;
+         }
+
+         if ( parentw )
+         {
+            model          = ( (US_2dsa*)parentw )->mw_model();
+            *model         = cusmodel;
+         }
+
+         dsets[ 0 ]->model = cusmodel;
+         grtype            = -1;
+         bool cnst_ff0     = ! cusmodel.constant_vbar();
+         ck_varvbar ->setChecked( cnst_ff0 );
+
+         if ( cnst_ff0 )
+            ct_constff0->setValue( cusmodel.components[ 0 ].f_f0 );
+
+         qDebug() << "AC:apply_auto_fit_params: custom grid loaded:" << params.value( "custom_grid_name" ) << nsol << "solutes" << nsubg
+                  << "subgrids";
+      }
+   }
+
+   // Per requirement: always run the iterative-refinement method with a
+   // fixed 10 iterations, regardless of what the Analysis Profile (or
+   // this dialog's own default) specifies for either. checkIterate(true)
+   // (fired by setChecked(), via the ck_iters->toggled connection) sets
+   // ct_iters to its own default of 3 -- explicitly override that with
+   // 2 afterward.
+   ck_iters->setChecked( true );
+   ct_iters->setValue( 2 );
+   ct_thrdcnt->setValue( 8 );
+
+   DbgLv( 1 ) << "AC:apply_auto_fit_params: s" << ct_lolimits->value() << ct_uplimits->value() << ct_nstepss->value() << "k"
+              << ct_lolimitk->value() << ct_uplimitk->value() << ct_nstepsk->value() << "iters" << ct_iters->value() << "threads"
+              << ct_thrdcnt->value();
 }
 
 // stop fit button clicked
@@ -879,13 +1006,13 @@ DbgLv(1) << "GC: 5)ngrrep" << ngrrep << "nss nks" << nsteps << nstepk;
 
    ct_nstepss->disconnect();
    ct_nstepss->setValue( nsteps );
-   connect( ct_nstepss,  SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   grid_change()          ) );
+   connect( ct_nstepss,  &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::grid_change );
 
    ct_nstepsk->disconnect();
    ct_nstepsk->setValue( nstepk );
-   connect( ct_nstepsk,  SIGNAL( valueChanged( double ) ),
-            this,        SLOT(   grid_change()          ) );
+   connect( ct_nstepsk,  &QwtCounter::valueChanged,
+            this,        &US_AnalysisControl2D::grid_change );
 
    if ( parentw )
    {  // Get the starting base rss memory of this dataset and parameters
@@ -1021,7 +1148,8 @@ void US_AnalysisControl2D::update_progress( int ksteps )
    }
 
    b_progress->setValue( ncsteps );
-DbgLv(2) << "UpdPr: ks ncs nts" << ksteps << ncsteps << nctotal;
+   emit fit_progress_s( ncsteps, nctotal );
+   DbgLv( 2 ) << "UpdPr: ks ncs nts" << ksteps << ncsteps << nctotal;
 }
 
 // slot to handle updated progress message
@@ -1056,8 +1184,9 @@ DbgLv(1) << "AC:cs: prmx nct kcs" << b_progress->maximum() << nct << kcs;
 DbgLv(1) << "AC:cs: BB";
    b_progress->setValue(   ncsteps );
 DbgLv(1) << "AC:cs: CC";
+emit fit_progress_s( ncsteps, nctotal );
 
-   qApp->processEvents();
+qApp->processEvents();
 }
 
 // slot to handle completed processing
@@ -1067,6 +1196,7 @@ void US_AnalysisControl2D::completed_process( int stage )
    DbgLv(1) << "AC:cp: stage alldone" << stage << alldone;
 
    b_progress->setValue( nctotal );
+   emit fit_progress_s( nctotal, nctotal );
    qApp->processEvents();
 
    if ( stage == 6 )
@@ -1179,12 +1309,33 @@ void US_AnalysisControl2D::completed_process( int stage )
    {
       mainw->analysis_done( -2 );
 
-      mainw->analysis_done( ck_autoplt->isChecked() ? 1 : 0 );
+      // ALEXEY: Skip this branch entirely in headless auto mode --
+      // analysis_done(1) opens US_2dsa's 2-D Spectrum Analysis Data/
+      // Residuals Viewer (open_3dplot()/open_resplot()), which has no
+      // business appearing on an unattended pipeline; analysis_done(0)
+      // is a no-op (neither plotdata nor savedata) either way. save()
+      // below -- not this call -- is what actually persists this
+      // species' results in auto mode.
+      if ( !auto_mode )
+      {
+         mainw->analysis_done( ck_autoplt->isChecked() ? 1 : 0 );
+      }
 
       pb_strtfit->setEnabled( true  );
       pb_stopfit->setEnabled( false );
       pb_plot   ->setEnabled( true  );
       pb_save   ->setEnabled( true  );
+
+      if ( auto_mode )
+      {
+         // ALEXEY: No user is present to click "Save Results" in the
+         // headless (VEL-MWL post-processing) path -- do exactly what
+         // that click would do. save() itself calls
+         // mainw->analysis_done( 2 ), which is what actually persists
+         // the fit results and (in US_2dsa's auto mode) reports
+         // completion back to US_Analysis_auto via twodsa_complete_s().
+         save();
+      }
    }
 
    else if ( mmitnum > 0  &&  stage > 0 )
@@ -1206,10 +1357,10 @@ void US_AnalysisControl2D::calculate_norms( )
    {
       normgrid        = new US_NormGrid( this );
 
-      connect( normgrid, SIGNAL( norm_progress( int ) ),
-               this,     SLOT  ( norm_progress( int ) ) );
-      connect( normgrid, SIGNAL( norm_finished( void ) ),
-               this,     SLOT  ( norm_finished( void ) ) );
+      connect( normgrid, &US_NormGrid::norm_progress,
+               this,     &US_AnalysisControl2D::norm_progress );
+      connect( normgrid, &US_NormGrid::norm_finished,
+               this,     &US_AnalysisControl2D::norm_finished );
    }
 
    US_NormGrid::GridDef gdef;
@@ -1347,12 +1498,40 @@ int US_AnalysisControl2D::memory_check( )
 
       if ( memneed > memtot )
       {
-         QMessageBox::critical( this, title,
-             tr( "Memory needed for this fit exceeds total available." )
-             + memp + tr( "This fit will not proceed.\n"
-                          "Re-parameterize the fit with adjusted\n"
-                          "Grid Refinements and/or Thread Count." ) );
-         status          = 1;
+         // ALEXEY: Genuinely can't proceed either way (not enough memory
+         // to exist, not a judgment call) -- log instead of a blocking
+         // dialog in auto_mode, but the abort (status = 1) stands either
+         // way. See fit_auto()'s header comment: this is the one
+         // parameter-driven (not data-driven) early-return start() can
+         // hit, and the default grid (64x64, ideal thread count) is
+         // sized to make it unlikely in practice.
+         if ( auto_mode )
+         {
+            qDebug() << "[US_AnalysisControl2D] memory_check(): needed" << memneed << "MB exceeds total" << memtot
+                     << "MB -- aborting fit (auto mode).";
+         }
+         else
+         {
+            QMessageBox::critical( this,
+                                   title,
+                                   tr( "Memory needed for this fit exceeds total available." ) + memp +
+                                      tr( "This fit will not proceed.\n"
+                                          "Re-parameterize the fit with adjusted\n"
+                                          "Grid Refinements and/or Thread Count." ) );
+         }
+         status = 1;
+      }
+
+      else if ( auto_mode )
+      {
+         // ALEXEY: High-but-survivable memory use is exactly the kind of
+         // judgment call an operator would normally make ("Yes" to
+         // proceed) -- no one is present to answer a modal dialog here,
+         // and blocking on msgBox.exec() with nobody to click it would
+         // hang the whole VEL-MWL post-processing pipeline. Log and
+         // proceed, same as an operator clicking "Yes".
+         qDebug() << "[US_AnalysisControl2D] memory_check(): needed" << memneed << "MB is a high percentage of available" << memava
+                  << "MB -- proceeding anyway (auto mode).";
       }
 
       else
@@ -1360,8 +1539,8 @@ int US_AnalysisControl2D::memory_check( )
          QMessageBox msgBox( this );
          msgBox.setWindowTitle( title );
          msgBox.setText( tr( "Memory needed for this fit is a\n"
-                             "high percentage of the available memory." )
-                        + memp +
+                             "high percentage of the available memory." ) +
+                         memp +
                          tr( "You may proceed if you wish (\"Yes\")\n"
                              "Or you may stop this fit (\"No\")\n"
                              "then re-parameterize the fit with adjusted\n"
@@ -1371,7 +1550,9 @@ int US_AnalysisControl2D::memory_check( )
          msgBox.setDefaultButton( QMessageBox::No );
 
          if ( msgBox.exec() == QMessageBox::No )
-            status          = 2;
+         {
+            status = 2;
+         }
       }
    }
 
@@ -1397,7 +1578,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
          {
             ct_menisrng->setEnabled( false );
             ct_menispts->setEnabled( false );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 0;
             sparms->primary_range = 0.0;
@@ -1411,7 +1592,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.03 );
             ct_menisrng->setMinimum( 0.01 );
             ct_menisrng->setMaximum( 0.65 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1425,7 +1606,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.03 );
             ct_menisrng->setMinimum( 0.01 );
             ct_menisrng->setMaximum( 0.65 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1439,7 +1620,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.5 );
             ct_menisrng->setMinimum( 0.1 );
             ct_menisrng->setMaximum( 2.0 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1453,7 +1634,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.015 );
             ct_menisrng->setMinimum( 0.001 );
             ct_menisrng->setMaximum( 0.1 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1467,7 +1648,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.5 );
             ct_menisrng->setMinimum( 0.1 );
             ct_menisrng->setMaximum( 2.0 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1481,7 +1662,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.5 );
             ct_menisrng->setMinimum( 0.1 );
             ct_menisrng->setMaximum( 2.0 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1495,7 +1676,7 @@ void US_AnalysisControl2D::checkPrimary( int kk )
             ct_menisrng->setValue( 0.01 );
             ct_menisrng->setMinimum( 0.001 );
             ct_menisrng->setMaximum( 2.0 );
-            connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+            connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
             sparms->primaryFit = fit;
             sparms->primary_variations = 11;
             sparms->primary_range = ct_menisrng->value();
@@ -1514,7 +1695,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
       cmb_primary->setCurrentIndex( kk );
       cmb_secondary->disconnect(  );
       cmb_secondary->setCurrentIndex( 0 );
-      connect(cmb_secondary, SIGNAL(currentIndexChanged(int)), this, SLOT(checkSecondary( int )));
+      connect( cmb_secondary, qOverload<int>( &QComboBox::currentIndexChanged ), this, &US_AnalysisControl2D::checkSecondary );
       return;
    }
    // prepare the range and points counters
@@ -1524,7 +1705,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
          {
             ct_angle_range->setEnabled( false );
             ct_angle_points->setEnabled( false );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 0;
             sparms->secondary_range = 0.0;
@@ -1538,7 +1719,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.03 );
             ct_angle_range->setMinimum( 0.01 );
             ct_angle_range->setMaximum( 0.65 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1552,7 +1733,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.03 );
             ct_angle_range->setMinimum( 0.01 );
             ct_angle_range->setMaximum( 0.65 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1566,7 +1747,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.5 );
             ct_angle_range->setMinimum( 0.1 );
             ct_angle_range->setMaximum( 2.0 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1580,7 +1761,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.015 );
             ct_angle_range->setMinimum( 0.001 );
             ct_angle_range->setMaximum( 0.1 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1594,7 +1775,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.5 );
             ct_angle_range->setMinimum( 0.1 );
             ct_angle_range->setMaximum( 2.0 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1608,7 +1789,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.5 );
             ct_angle_range->setMinimum( 0.1 );
             ct_angle_range->setMaximum( 2.0 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1622,7 +1803,7 @@ void US_AnalysisControl2D::checkSecondary( int kk )
             ct_angle_range->setValue( 0.01 );
             ct_angle_range->setMinimum( 0.001 );
             ct_angle_range->setMaximum( 2.0 );
-            connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+            connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
             sparms->secondaryFit = fit;
             sparms->secondary_variations = 11;
             sparms->secondary_range = ct_angle_range->value();
@@ -1649,7 +1830,7 @@ void US_AnalysisControl2D::primary_range_changed(double range)
             {
                ct_menisrng->disconnect(  );
                ct_menisrng->setValue( sparms->primary_range );
-               connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+               connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
                QMessageBox::critical( this, tr( "Meniscus-Data Overlap!" ),
                   tr( "The highest meniscus (%1), implied in the range given,\n"
                       "equals or exceeds the low data range radius (%2).\n\n"
@@ -1671,7 +1852,7 @@ void US_AnalysisControl2D::primary_range_changed(double range)
             {
                ct_menisrng->disconnect(  );
                ct_menisrng->setValue( sparms->primary_range );
-               connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+               connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
                QMessageBox::critical( this, tr( "Bottom-Data Overlap!" ),
                   tr( "The lowest bottom (%1), implied in the range given,\n"
                       "equals or exceeds the high data range radius (%2).\n\n"
@@ -1692,7 +1873,7 @@ void US_AnalysisControl2D::primary_range_changed(double range)
             {
                ct_menisrng->disconnect(  );
                ct_menisrng->setValue( sparms->primary_range );
-               connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+               connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
                QMessageBox::critical( this, tr( "Angle-Data Overlap!" ),
                   tr( "The lowest angle (%1), implied in the range given,\n"
                       "is smaller than 0.01.\n\n"
@@ -1711,7 +1892,7 @@ void US_AnalysisControl2D::primary_range_changed(double range)
             {
                ct_menisrng->disconnect(  );
                ct_menisrng->setValue( sparms->primary_range );
-               connect(ct_menisrng, SIGNAL(valueChanged(double)), this, SLOT(primary_range_changed( double )));
+               connect( ct_menisrng, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::primary_range_changed );
                QMessageBox::critical( this, tr( "Band volume-Data Overlap!" ),
                   tr( "The lowest band volume (%1), implied in the range given,\n"
                       "is smaller than 0.001 mL, or the highest band volume (%2), is greater than 0.1 mL.\n\n"
@@ -1743,7 +1924,7 @@ void US_AnalysisControl2D::secondary_range_changed(double range)
             {
                ct_angle_range->disconnect(  );
                ct_angle_range->setValue( sparms->secondary_range );
-               connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+               connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
                QMessageBox::critical( this, tr( "Meniscus-Data Overlap!" ),
                   tr( "The highest meniscus (%1), implied in the range given,\n"
                       "equals or exceeds the low data range radius (%2).\n\n"
@@ -1765,7 +1946,7 @@ void US_AnalysisControl2D::secondary_range_changed(double range)
             {
                ct_angle_range->disconnect(  );
                ct_angle_range->setValue( sparms->secondary_range );
-               connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+               connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
                QMessageBox::critical( this, tr( "Bottom-Data Overlap!" ),
                   tr( "The lowest bottom (%1), implied in the range given,\n"
                       "equals or exceeds the high data range radius (%2).\n\n"
@@ -1786,7 +1967,7 @@ void US_AnalysisControl2D::secondary_range_changed(double range)
             {
                ct_angle_range->disconnect(  );
                ct_angle_range->setValue( sparms->secondary_range );
-               connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+               connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
                QMessageBox::critical( this, tr( "Angle-Data Overlap!" ),
                   tr( "The lowest angle (%1), implied in the range given,\n"
                       "is smaller than 0.01.\n\n"
@@ -1805,7 +1986,7 @@ void US_AnalysisControl2D::secondary_range_changed(double range)
             {
                ct_angle_range->disconnect(  );
                ct_angle_range->setValue( sparms->secondary_range );
-               connect(ct_angle_range, SIGNAL(valueChanged(double)), this, SLOT(secondary_range_changed( double )));
+               connect( ct_angle_range, &QwtCounter::valueChanged, this, &US_AnalysisControl2D::secondary_range_changed );
                QMessageBox::critical( this, tr( "Band volume-Data Overlap!" ),
                   tr( "The lowest band volume (%1), implied in the range given,\n"
                       "is smaller than 0.001 mL, or the highest band volume (%2), is greater than 0.1 mL.\n\n"

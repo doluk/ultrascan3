@@ -512,10 +512,10 @@ DbgLv(1) << "NG: signatures" << nrm_nrad << "x" << nrm_nscn << "=" << nrm_nsamp
 
       wthr->define_work( workin );
 
-      connect( wthr, SIGNAL( work_progress  ( int ) ),
-               this, SLOT  ( worker_progress( int ) ) );
-      connect( wthr, SIGNAL( work_complete  ( WorkerThreadCalcNorm* ) ),
-               this, SLOT  ( worker_complete( WorkerThreadCalcNorm* ) ) );
+      connect( wthr, &WorkerThreadCalcNorm::work_progress,
+               this, &US_NormGrid::worker_progress );
+      connect( wthr, &WorkerThreadCalcNorm::work_complete,
+               this, &US_NormGrid::worker_complete );
 
       wthr->start();
    }

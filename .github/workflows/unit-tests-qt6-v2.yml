@@ -1,0 +1,243 @@
+name: "Unit Tests Qt6 v2"
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      test_filter:
+        description: 'Test filter pattern (optional)'
+        required: false
+        default: ''
+      debug_mode:
+        description: 'Enable debug mode'
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changed-files:
+    runs-on: ubuntu-24.04
+    name: Get changed files (Qt6)
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.changed-files.outputs.relevant_any_modified == 'true' }}
+      runner: ${{ steps.resolve.outputs.runner }}
+      container: ${{ steps.resolve.outputs.container }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Get changed files
+        if: ${{ !( github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ) || !env.ACT }}
+        id: changed-files
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+        with:
+          files_yaml: |
+            relevant:
+              - .github/workflows/unit-tests-qt6-v2.yml
+              - .github/workflows/toolchain-build.yml
+              - .github/actions/resolve-toolchain/**
+              - .github/actions/setup-toolchain/**
+              - .dockerignore
+              - qwtplot3d/**
+              - utils/**.c
+              - utils/**.cpp
+              - utils/**.h
+              - utils/**.hpp
+              - utils/CMakeLists.txt
+              - programs/us_sim_inputs_gen/**
+              - programs/us_fematch/**
+              - programs/us_autoflow_analysis/**
+              - programs/us_reporter_gmp/**
+              - programs/us_2dsa/**
+              - gui/us_resids_bitmap.*
+              - gui/us_resplot_fem.*
+              - gui/us_widgets_dialog.*
+              - test/**
+              - scripts/check-gtest-filter.sh
+              - scripts/build.sh
+              - scripts/build-toolchain.sh
+              - scripts/fetch-toolchain.sh
+              - scripts/bootstrap-linux.sh
+              - scripts/resolve-toolchain.py
+              # test/scripts tests these.
+              - scripts/clang-tidy-changed.py
+              - scripts/run-clang-tidy-diff.sh
+              - buildsys/**
+              - '**/*.json'
+              - admin/cmake/**
+              - admin/test/**
+              - test-docker.sh
+              - CMakeLists.txt
+              # test/packaging also reads these.
+              - makeall.sh
+              - doc/manual/Makefile
+              - doc/manual/manual.pro
+              - programs/**/CMakeLists.txt
+              - scripts/report-package.*
+              - .github/actions/build-package/**
+      - name: Resolve toolchain
+        id: resolve
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event.act == 'true' || steps.changed-files.outputs.relevant_any_modified == 'true' }}
+        uses: ./.github/actions/resolve-toolchain
+        with:
+          target: ubuntu2404-x64
+          check_freshness: "true"
+
+  unit-testing:
+    needs: changed-files
+    name: Unit Tests (Qt6)
+    runs-on: ${{ needs.changed-files.outputs.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event.act == 'true' || needs.changed-files.outputs.relevant == 'true' }}
+
+    container:
+      image: ${{ needs.changed-files.outputs.container }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Set up dependency toolchain
+        uses: ./.github/actions/setup-toolchain
+        with:
+          export_vcpkg_env: "true"
+
+      - name: Run script unit tests
+        run: python3 -m unittest discover -s test/scripts -p 'test_*.py' -v
+
+      - name: Add GoogleTest Problem Matcher
+        run: echo "::add-matcher::.github/gtest-us.json"
+
+      - name: Configure
+        run: |
+          set -o pipefail
+          RESULT=0
+          cmake --preset linux-debug-qt6 \
+            -DUS3_PROFILE=TEST \
+            -DVCPKG_ROOT="$VCPKG_ROOT" \
+            -DVCPKG_MANIFEST_FEATURES="qt6-app;test" \
+            -DVCPKG_INSTALL_OPTIONS="$VCPKG_INSTALL_OPTIONS" \
+            2>&1 | tee configure.log || RESULT=$?
+
+          # Point directly at the first configure error if there was one
+          if grep -q 'CMake Error' configure.log; then
+            echo '---- First CMake Error ----'
+            grep -n 'CMake Error' configure.log | head -1
+            exit 1
+          fi
+          if [ "$RESULT" -ne 0 ]; then
+            exit "$RESULT"
+          fi
+
+      - name: Build
+        run: |
+          set -o pipefail
+          _vcpkg_lib="${PWD}/build/linux-debug-qt6/vcpkg_installed/x64-linux-dynamic/lib"
+          export LD_LIBRARY_PATH="${_vcpkg_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          cmake --build --preset build-linux-debug-qt6 --parallel "$(nproc)" 2>&1 | tee build.log
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          DEBUG_MODE: ${{ inputs.debug_mode }}
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          set -o pipefail
+          _vcpkg_prefix="${PWD}/build/linux-debug-qt6/vcpkg_installed/x64-linux-dynamic"
+          export LD_LIBRARY_PATH="${_vcpkg_prefix}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          export QT_PLUGIN_PATH="${_vcpkg_prefix}/Qt6/plugins"
+          cd build/linux-debug-qt6
+
+          echo '=== TEST SUITE STATISTICS ==='
+          ctest --show-only=json-v1 > all-tests.json
+          echo "Total CTest cases: $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["tests"]))' all-tests.json)"
+          ctest -L gtest-unit-utils --show-only=json-v1 > unit-utils-tests.json
+          GTEST_COUNT=$(python3 -c 'import json; n = len(json.load(open("unit-utils-tests.json"))["tests"]); assert n > 0, "No utility unit tests discovered"; print(n)')
+          echo "Utility unit cases: $GTEST_COUNT"
+          echo '============================='
+
+          CTEST_ARGS=(--output-on-failure --parallel "$(nproc)")
+          if [ "${DEBUG_MODE:-false}" = "true" ]; then
+            CTEST_ARGS+=(--verbose)
+          fi
+          if [ -n "${TEST_FILTER:-}" ]; then
+            CTEST_ARGS+=(-L "$TEST_FILTER")
+          fi
+
+          # Preserve failures for reporting before exiting.
+          RESULT=0
+          ctest "${CTEST_ARGS[@]}" 2>&1 | tee test_output.log || RESULT=$?
+
+          if [ "$RESULT" -ne 0 ]; then
+            echo '=== FAILURE ANALYSIS ==='
+            echo 'Failed tests summary:'
+            ctest --rerun-failed -N 2>/dev/null | grep 'Test #' || echo 'Unable to get failed test list'
+          fi
+          exit "$RESULT"
+
+      # Fixture tests of the package targets, makeall.sh and the manual
+      # Makefile; they need only CMake, Ninja and Python from this image.
+      - name: Run packaging tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s test/packaging -p 'test_*.py' -v
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-qt6-${{ github.run_number }}
+          path: |
+            build/linux-debug-qt6/Testing/
+            build/linux-debug-qt6/test_output.log
+            configure.log
+            build.log
+          retention-days: 7
+          if-no-files-found: ignore
+          overwrite: true
+
+  check-status:
+    if: always()
+    needs: [ changed-files, unit-testing ]
+    name: Check Unit testing job statuses (Qt6)
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Check statuses
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          for name, info in needs.items():
+              print(f"{name}: {info.get('result')}")
+          bad = {
+              name: info.get("result")
+              for name, info in needs.items()
+              if info.get("result") in ("failure", "cancelled")
+          }
+          if bad:
+              sys.exit(f"Qt6 unit testing workflow failed/cancelled: {bad}")
+          print("All Qt6 unit testing jobs completed successfully or were skipped.")
+          PY

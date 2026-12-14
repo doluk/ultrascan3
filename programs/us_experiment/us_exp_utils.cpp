@@ -575,6 +575,55 @@ DbgLv(1) << "main:  Up:iP:";
 DbgLv(1) << "main: iP DONE";
 }
 
+// The one protocol-loading progress dialog: child of the top-level window (the
+// autoflow main window when this program is embedded in it), window-modal,
+// centered over it
+US_GmpProgress* US_ExperimentMain::load_progress( void )
+{
+   US_GmpProgress::acquire( this, progress_load )->setWindowTitle( tr( "Loading Protocol" ) );
+   return progress_load;
+}
+
+// initPanels() with a progress dialog: reading the Analysis Profile's
+// reports/reportItems from the DB (in US_ExperGuiAProfile::initPanel()) is what
+// takes long when a protocol is loaded.
+void US_ExperimentMain::initPanels_with_progress( bool continue_stage )
+{
+   US_GmpProgress* pg   = load_progress();
+   const int       base = continue_stage ? 10 : 0;
+   const int       span = 95 - base;
+
+   if ( continue_stage )
+   {
+      pg->setLabelText( tr( "Initializing protocol panels..." ) );
+      pg->setValue( base );
+   }
+   else
+   {
+      pg->setStage( 1, 0, tr( "Loading Protocol" ), tr( "Initializing protocol panels..." ), 100 );
+   }
+
+   aprof_progress_cb = [pg, base, span]( int done, int total, const QString& detail )
+   {
+      if ( total <= 0 )
+      {
+         return;
+      }
+      pg->setLabelText( detail.isEmpty() ? QObject::tr( "Reading Analysis Profile..." ) : detail );
+      pg->setValue( qBound( base, base + span * done / total, 95 ) );
+   };
+
+   initPanels();
+
+   aprof_progress_cb = nullptr; // lambda refers to the dialog: clear it
+   pg->setValue( 95 );
+   if ( !continue_stage )
+   {
+      pg->setValue( pg->maximum() );
+      pg->finish();
+   }
+}
+
 //========================= End:   Main      section =========================
 
 
@@ -772,63 +821,80 @@ void US_ExperGuiGeneral::check_user_level()
 	     }
 	   
 	   QVector< US_Rotor::Lab > lablist;
-	   US_Rotor::readLabsDB( lablist, &db );
+      if ( db.lastErrno() == US_DB2::OK )
+      {
+         const US_Rotor::Status labStatus = US_Rotor::readLabsDB( lablist, &db );
+         if ( labStatus != US_Rotor::ROTOR_OK && labStatus != US_Rotor::NOT_FOUND )
+         {
+            QMessageBox::warning(
+               this, tr( "Database Problem" ), tr( "Could not read the labs from the database:\n" ) + db.lastError() );
+         }
+      }
 
-	   qDebug() << "check_user_level():  lablist.count() -- " << lablist.count();
-	   
-	   for ( int ii = 0; ii < lablist.count(); ii++ )
-	     {  // Look through lab info
-	       QList< US_Rotor::Instrument > instruments
-		 = lablist[ ii ].instruments;
+      // Without a lab list the user is an operator on no Optima
+      if ( lablist.isEmpty() )
+      {
+         ul2_operator_for_optima.clear();
+      }
 
-	       ul2_operator_for_optima.clear();
+      qDebug() << "check_user_level():  lablist.count() -- " << lablist.count();
 
-	       qDebug() << "check_user_level():  instruments.count() -- " << instruments.count();
-	       
-	       //First, set map of usl2_oper_to_Optimas to default: false
-	       for ( int kk = 0; kk < instruments.count(); kk++ )
-		 {
-		   QString inname = instruments[ kk ].name;
-		   // Skip any non-Optima
-		   if ( ! inname.startsWith( "Optima" ) )
-		     continue;
-		   		   
-		   ul2_operator_for_optima[ inname ] = false;
-		 }
+      for ( int ii = 0; ii < lablist.count(); ii++ )
+      { // Look through lab info
+         QList<US_Rotor::Instrument> instruments = lablist[ii].instruments;
 
-	       //Go over instruments, and determine if the current user an operator: per instrument
-	       for ( int jj = 0; jj < instruments.count(); jj++ )
-		 {  // Look at instruments in the lab
-		   QString inname = instruments[ jj ].name;
-		   
-		   // Skip any non-Optima
-		   if ( ! inname.startsWith( "Optima" ) )
-		     continue;
-		   
-		   QList< US_Rotor::Operator > operators = instruments[ jj ].operators;
-		   
-		   for ( int kk = 0; kk < operators.count(); kk++ )
-		     {  // Look at operators permitted on the instrument
-		       int opr_id     = operators[ kk ].ID;
-		       QString olname = operators[ kk ].lname;
-		       QString ofname = operators[ kk ].fname;
-		       QString oID    = QString::number( opr_id );
+         ul2_operator_for_optima.clear();
 
-		       //QMap
-		       if ( pID == oID )
-			 {
-			   ul2_operator_for_optima[ inname ] = true;
-			   break;
-			 }
-		       
-		       // // Entry is string combining operator and instrument name
-		       // instr_opers << oID + ": " + olname + ", " + ofname
-		       // 	 + "^" + inname;
-		     } 
-		 }
-	     } 
-	 } 
-       
+         qDebug() << "check_user_level():  instruments.count() -- " << instruments.count();
+
+         //First, set map of usl2_oper_to_Optimas to default: false
+         for ( int kk = 0; kk < instruments.count(); kk++ )
+         {
+            QString inname = instruments[kk].name;
+            // Skip any non-Optima
+            if ( !inname.startsWith( "Optima" ) )
+            {
+               continue;
+            }
+
+            ul2_operator_for_optima[inname] = false;
+         }
+
+         //Go over instruments, and determine if the current user an operator: per instrument
+         for ( int jj = 0; jj < instruments.count(); jj++ )
+         { // Look at instruments in the lab
+            QString inname = instruments[jj].name;
+
+            // Skip any non-Optima
+            if ( !inname.startsWith( "Optima" ) )
+            {
+               continue;
+            }
+
+            QList<US_Rotor::Operator> operators = instruments[jj].operators;
+
+            for ( int kk = 0; kk < operators.count(); kk++ )
+            { // Look at operators permitted on the instrument
+               int     opr_id = operators[kk].ID;
+               QString olname = operators[kk].lname;
+               QString ofname = operators[kk].fname;
+               QString oID    = QString::number( opr_id );
+
+               //QMap
+               if ( pID == oID )
+               {
+                  ul2_operator_for_optima[inname] = true;
+                  break;
+               }
+
+               // // Entry is string combining operator and instrument name
+               // instr_opers << oID + ": " + olname + ", " + ofname
+               // 	 + "^" + inname;
+            }
+         }
+      }
+     }
+
        // // See if investigator is in permit list
        // for ( int ii = 0; ii < instr_opers.count(); ii++ )
        // 	 {
@@ -1103,6 +1169,13 @@ DbgLv(1) << "EGRo: inP: calib_entr" << cal_entr;
 
    setCbCurrentText( cb_exptype,  rpRotor->exptype );
 
+   // changeExpType() is connected to activated() (user selection only), so it
+   // is NOT called when the experiment type is set programmatically (loading a
+   // protocol): sync the "Treat as MWL" checkbox visibility here -- it must be
+   // visible ONLY for the Velocity type.
+   const bool is_velocity = ( cb_exptype->currentText() == "Velocity" );
+   ck_velmwl->setVisible( is_velocity );
+
    changed              = was_changed;   // Restore changed state
    DbgLv(1) << "EGRo: inP:  rotID" << rpRotor->rotID << "rotor" << rpRotor->rotor
 	    << "cb_rotor text" << cb_rotor->currentText();
@@ -1117,73 +1190,80 @@ DbgLv(1) << "EGRo: inP: calib_entr" << cal_entr;
        rpRotor->importData_absorbance_pa = ck_absorbance_pa->isChecked();
      }
 
-   //Show current oper(s) & rev(s)
-   te_opers_to_assign -> setText( rpRotor->operListAssign );
-   te_revs_to_assign  -> setText( rpRotor->revListAssign );
-   te_apprs_to_assign -> setText( rpRotor->apprListAssign );
-   te_smes_to_assign  -> setText( rpRotor->smeListAssign );
-   
-   //initiate global reviewers list:
-   init_grevs();
-   init_gapprs();
-   init_gsmes();
+     // "Treat as MWL": set from the protocol in ALL modes, including Protocol
+     // Development (previously this was inside the !us_prot_dev_mode block, so
+     // it was never checked in PD)
+     qDebug() << "rpRotor->vel_mwl_prot " << rpRotor->vel_mwl_prot;
+     ck_velmwl->setChecked( is_velocity && rpRotor->vel_mwl_prot );
 
-   //Disable Add To List for [o | r | a | sme ] if respective lists are empty
-   setEnabledDisabledAddToORASME();
+     // Show current oper(s) & rev(s)
+     te_opers_to_assign->setText( rpRotor->operListAssign );
+     te_revs_to_assign->setText( rpRotor->revListAssign );
+     te_apprs_to_assign->setText( rpRotor->apprListAssign );
+     te_smes_to_assign->setText( rpRotor->smeListAssign );
 
-   //BAsed on mode [usmode - R&D], hide/show oper/rev section:
-      //show Assign oper/rev ONLY for GMP:
-   qDebug() << "In Rotor: mainw->automode, mainw->usmode -- "
-	    <<  mainw->automode << ", " <<  mainw->usmode;
-   if ( mainw->usmode )
+     // initiate global reviewers list:
+     init_grevs();
+     init_gapprs();
+     init_gsmes();
+
+     // Disable Add To List for [o | r | a | sme ] if respective lists are empty
+     setEnabledDisabledAddToORASME();
+
+     // BAsed on mode [usmode - R&D], hide/show oper/rev section:
+     // show Assign oper/rev ONLY for GMP:
+     qDebug() << "In Rotor: mainw->automode, mainw->usmode -- " << mainw->automode << ", " << mainw->usmode;
+     if ( mainw->usmode )
      {
-       lb_operator_reviewer_banner -> hide();
-       lb_choose_oper -> hide();
-       cb_choose_operator -> hide();
-       pb_add_oper        -> hide();
+        lb_operator_reviewer_banner->hide();
+        lb_choose_oper->hide();
+        cb_choose_operator->hide();
+        pb_add_oper->hide();
 
-       lb_choose_rev -> hide();
-       cb_choose_rev -> hide();
-       pb_add_rev    -> hide();
+        lb_choose_rev->hide();
+        cb_choose_rev->hide();
+        pb_add_rev->hide();
 
-       lb_choose_appr -> hide();
-       cb_choose_appr -> hide();
-       pb_add_appr    -> hide();
+        lb_choose_appr->hide();
+        cb_choose_appr->hide();
+        pb_add_appr->hide();
 
-       lb_choose_sme -> hide();
-       cb_choose_sme -> hide();
-       pb_add_sme    -> hide();
+        lb_choose_sme->hide();
+        cb_choose_sme->hide();
+        pb_add_sme->hide();
 
-       lb_opers_to_assign -> hide();
-       te_opers_to_assign -> hide();
-       pb_remove_oper     -> hide();
+        lb_opers_to_assign->hide();
+        te_opers_to_assign->hide();
+        pb_remove_oper->hide();
 
-       lb_revs_to_assign -> hide();
-       te_revs_to_assign -> hide();
-       pb_remove_rev     -> hide();
+        lb_revs_to_assign->hide();
+        te_revs_to_assign->hide();
+        pb_remove_rev->hide();
 
-       lb_apprs_to_assign -> hide();
-       te_apprs_to_assign -> hide();
-       pb_remove_appr     -> hide();
+        lb_apprs_to_assign->hide();
+        te_apprs_to_assign->hide();
+        pb_remove_appr->hide();
 
-       lb_smes_to_assign -> hide();
-       te_smes_to_assign -> hide();
-       pb_remove_sme     -> hide();
+        lb_smes_to_assign->hide();
+        te_smes_to_assign->hide();
+        pb_remove_sme->hide();
 
-       //show Operator Info:
-       lb_operator -> setVisible(true);
-       cb_operator -> setVisible(true);
+        //show Operator Info:
+        lb_operator->setVisible( true );
+        cb_operator->setVisible( true );
 
-       //Hide data disk upload
-       pb_importDisk    -> hide();
-       le_dataDiskPath  -> hide();
-       ck_disksource    -> hide();
-       ck_absorbance_t  -> hide();
-       ck_absorbance_pa -> hide();
-       rpRotor->importData = false;
-       rpRotor->importData_absorbance_t  = false;
-       rpRotor->importData_absorbance_pa = false;
-       rpRotor->importDataDisk = "";
+        //Hide data disk upload
+        pb_importDisk->hide();
+        le_dataDiskPath->hide();
+        ck_disksource->hide();
+        ck_absorbance_t->hide();
+        ck_absorbance_pa->hide();
+        ck_velmwl->hide();
+        rpRotor->importData               = false;
+        rpRotor->importData_absorbance_t  = false;
+        rpRotor->importData_absorbance_pa = false;
+        rpRotor->importDataDisk           = "";
+        rpRotor->vel_mwl_prot             = false;
      }
 
 
@@ -1642,6 +1722,7 @@ qDebug() << "NAME OF THE ROTOR IN SAVE: rot, rpRotor->rotor: " << rot << ", "  <
        rpRotor->importData                = ck_disksource    ->isChecked();
        rpRotor->importData_absorbance_t   = ck_absorbance_t  ->isChecked();
        rpRotor->importData_absorbance_pa  = ck_absorbance_pa ->isChecked();
+       rpRotor->vel_mwl_prot              = ck_velmwl->isChecked();
      }
    
 qDebug() << "OPERATORID / INSTRUMENT / ExpType in SAVE: "
@@ -2598,6 +2679,8 @@ DbgLv(1) << "EGSo:inP: call rbS";
       }
       cc_labls[ ii ]->setText( channel );
       setCbCurrentText( cc_solus[ ii ], solution );
+      cc_solus[ii]->setAccessibleName( tr( "Solution (Channel %1)" ).arg( channel ) );
+      cc_mancomms[ii]->setAccessibleName( tr( "Solution Comment (Channel %1)" ).arg( channel ) );
 
       //sols. comments:
        QString protocol_comment("");
@@ -2637,8 +2720,8 @@ DbgLv(1) << "EGSo:inP: mxrow" << mxrow << "labls count" << cc_labls.count();
  for ( int ii = 0; ii < mxrow; ii++ )
    {
      QComboBox*   cb_solution = cc_solus[ ii ];
-     connect( cb_solution,  SIGNAL( currentIndexChanged( int ) ),
-	      this,         SLOT  ( changeSolu         ( int ) ) );
+     connect( cb_solution,  qOverload< int >( &QComboBox::currentIndexChanged ),
+	      this,         &US_ExperGuiSolutions::changeSolu );
       
    }
 
@@ -2666,6 +2749,7 @@ void US_ExperGuiSolutions::savePanel()
    nchanf              = 0;
    QString chn_none( "none" );
    QString unspec      = tr( "(unspecified)" );
+   QStringList unread_solus; // Solutions that could not be read
    srchans.clear();
    suchans.clear();
    susolus.clear();
@@ -2751,11 +2835,19 @@ void US_ExperGuiSolutions::savePanel()
 	 }
        
        qDebug() << "sol save 3";
-       
-       US_Solution soludata;
-       solutionData( solution, soludata );
-       solu_ids [ solution ]  = sol_id;
-       solu_data[ solution ]  = soludata;
+
+       // The protocol keeps only the solution name and ID, so it is saved
+       //  even when the solution cannot be read; solutionData has warned,
+       //  and a solution that failed once in this save is not read again
+       if ( !unread_solus.contains( solution ) )
+       {
+          US_Solution soludata;
+          if ( !solutionData( solution, soludata ) )
+          {
+             unread_solus << solution;
+          }
+       }
+       solu_ids[solution]  = sol_id;
        //pro_comms[ solution ]  = ch_comment;
        pro_comms[ iistr ]  = ch_comment;
      }
@@ -2994,6 +3086,9 @@ DbgLv(1) << "EGOp:inP:  ii" << ii << "channel" << channel
       QCheckBox* ckbox1   = (QCheckBox*)cc_osyss[ ii ]->button( 1 );
       QCheckBox* ckbox2   = (QCheckBox*)cc_osyss[ ii ]->button( 2 );
       QCheckBox* ckbox3   = (QCheckBox*)cc_osyss[ ii ]->button( 3 );
+      ckbox1->setAccessibleName( ckbox1->text() + tr( " (Cell %1)" ).arg( channel ) );
+      ckbox2->setAccessibleName( ckbox2->text() + tr( " (Cell %1)" ).arg( channel ) );
+      ckbox3->setAccessibleName( ckbox3->text() + tr( " (Cell %1)" ).arg( channel ) );
       QString ckscan1     = ckbox1->text();
       QString ckscan2     = ckbox2->text();
       QString ckscan3     = ckbox3->text();
@@ -3028,6 +3123,12 @@ DbgLv(1) << "EGOp:inP:  ii" << ii << "channel" << channel
       ckbox1->setVisible( ! ckscan1.contains( notinst ) );
       ckbox2->setVisible( ! ckscan2.contains( notinst ) );
       ckbox3->setVisible( ! ckscan3.contains( notinst ) );
+
+      if ( mainw->us_velmwl_mode )
+      {
+         ckbox2->setChecked( false );
+         ckbox2->setEnabled( false );
+      }
    }
 
 
@@ -3296,6 +3397,8 @@ DbgLv(1) << "EGRn:inP:    ii" << ii << "channel" << channel;
 
       cc_lrads[ ii ]->setValue( locrads[ ii ] );
       cc_hrads[ ii ]->setValue( hicrads[ ii ] );
+      cc_lrads[ii]->setAccessibleName( tr( "Radius From (Channel %1)" ).arg( channel ) );
+      cc_hrads[ii]->setAccessibleName( tr( "Radius To (Channel %1)" ).arg( channel ) );
 
       //abde
       cc_buff_sp_ck[ ii ]->setChecked( abde_buff[ ii ] );
@@ -3660,61 +3763,62 @@ DbgLv(1) << "EGRn:inP:  #Wvl for cell: " << j << " is: " << Total_wvl[i];
      }
 
    //For abde only, show buff_spectra cks
-   if ( mainw->us_abde_mode )
+     if ( mainw->us_abde_mode || mainw->us_velmwl_mode )
      {
-       qDebug() << "ABDE, adding cks " << mainw->us_abde_mode;
-       for ( int ii = 0; ii < nrnchan; ii++ )
-	 {
-	   //check if channel MWL
-	   int kswavl       = swvlens[ ii ].count();
-	   QString chanName = rchans[ ii ];;
-	   QStringList msg_to_user;     
-	   
-	   if( kswavl > 1 && iStwoOrMoreAnalytesSpectra_forChannel( chanName, msg_to_user, "INIT", -1 ) ) 
-	     {
-	       genL->addWidget( cc_buff_sp[ ii ], ii,  16, 1, 2 );
-	       cc_buff_sp[ ii ]-> setVisible( true );
-	       //cc_buff_sp_ck[ ii ]->setChecked( false );
+        qDebug() << "ABDE, adding cks " << mainw->us_abde_mode;
+        for ( int ii = 0; ii < nrnchan; ii++ )
+        {
+           //check if channel MWL
+           int     kswavl   = swvlens[ii].count();
+           QString chanName = rchans[ii];
+           ;
+           QStringList msg_to_user;
 
-	       qDebug() << "[add]o_name " << cc_buff_sp[ ii ]->objectName();
+           if ( kswavl > 1 && iStwoOrMoreAnalytesSpectra_forChannel( chanName, msg_to_user, "INIT", -1 ) )
+           {
+              genL->addWidget( cc_buff_sp[ii], ii, 16, 1, 2 );
+              cc_buff_sp[ii]->setVisible( true );
+              //cc_buff_sp_ck[ ii ]->setChecked( false );
 
-	       //define channel as MWL-deconv.
-	       abde_mwl_deconv[ ii ] = true;
-	     }
-	   else
-	     {
-	       genL->removeWidget( cc_buff_sp[ ii ] );
-	       cc_buff_sp[ ii ]-> setVisible( false );
+              qDebug() << "[add]o_name " << cc_buff_sp[ii]->objectName();
 
-	       //also, reset abde_buff[ ii ], abde_mwl_deconv[ ii ]
-	       abde_buff[ ii ]       = false;
-	       abde_mwl_deconv[ ii ] = false;
-	     }
-	 }
+              //define channel as MWL-deconv.
+              abde_mwl_deconv[ii] = true;
+           }
+           else
+           {
+              genL->removeWidget( cc_buff_sp[ii] );
+              cc_buff_sp[ii]->setVisible( false );
+
+              //also, reset abde_buff[ ii ], abde_mwl_deconv[ ii ]
+              abde_buff[ii]       = false;
+              abde_mwl_deconv[ii] = false;
+           }
+        }
      }
-   else
+     else
      {
-       qDebug() << "ABDE, removing cks " << mainw->us_abde_mode;
-       for ( int ii = 0; ii < nrnchan; ii++ )
-	 {
-	   // QString o_name = QString::number( ii ) + ": ck_buff_spectrum_container";
-	   qDebug() << "[remove]o_name " << cc_buff_sp[ ii ]->objectName();
-	   
-	   // QWidget* c_w = genL->findChild<QWidget *>( o_name, Qt::FindChildrenRecursively ); //Qt::FindDirectChildrenOnly);
-	   // if ( c_w != NULL )
-	   //   {
-	   //     qDebug() << "Widget found!";
-	   //     genL->removeWidget( c_w );
-	   //     delete c_w;
-	   //  }
+        qDebug() << "ABDE, removing cks " << mainw->us_abde_mode;
+        for ( int ii = 0; ii < nrnchan; ii++ )
+        {
+           // QString o_name = QString::number( ii ) + ": ck_buff_spectrum_container";
+           qDebug() << "[remove]o_name " << cc_buff_sp[ii]->objectName();
 
-	   genL->removeWidget( cc_buff_sp[ ii ] );
-	   cc_buff_sp[ ii ]-> setVisible( false );
+           // QWidget* c_w = genL->findChild<QWidget *>( o_name, Qt::FindChildrenRecursively ); //Qt::FindDirectChildrenOnly);
+           // if ( c_w != NULL )
+           //   {
+           //     qDebug() << "Widget found!";
+           //     genL->removeWidget( c_w );
+           //     delete c_w;
+           //  }
 
-	   //also, reset abde_buff[ ii ]
-	   abde_buff[ ii ]       = false;
-	   abde_mwl_deconv[ ii ] = false;
-	 }
+           genL->removeWidget( cc_buff_sp[ii] );
+           cc_buff_sp[ii]->setVisible( false );
+
+           //also, reset abde_buff[ ii ]
+           abde_buff[ii]       = false;
+           abde_mwl_deconv[ii] = false;
+        }
      }
 }
 
@@ -3857,25 +3961,20 @@ DbgLv(1) << "EGAp:inP: protoname" << protoname << "aprofname" << aprofname;
       aprofname       = protoname;
 DbgLv(1) << "EGAp:inP:  protoname" << protoname << "aprofname" << aprofname;
 DbgLv(1) << "EGAp:inP:  sdiag" << sdiag;
-   sdiag->auto_name_passed( protoname, aprofname );
+sdiag->progress_cb = mainw->aprof_progress_cb;
+sdiag->inherit_protocol( currProto );
+sdiag->progress_cb = nullptr;
+if ( !sdiag->profileUsableFor( *currProto ) )
+{
+   mainw->currAProf = US_AnaProfile();
+   return;
+}
 
-
-   //sdiag->reset();
-
-   sdiag->currProf.aprofname  = aprofname;
-   sdiag->currProf.protoname  = protoname;
-   sdiag->currProf.protoGUID  = mainw->currProto.protoGUID;
-   sdiag->currProf.protoID    = mainw->currProto.protoID;
-DbgLv(1) << "EGAp:inP:  sdiag inherit" << "proto GUID ID"
- << mainw->currProto.protoGUID << mainw->currProto.protoID;
-   sdiag->inherit_protocol( currProto );
-DbgLv(1) << "EGAp:inP:  sdiag initPanels()";
-   mainw->currAProf           = sdiag->currProf;
-   sdiag->initPanels();
-   mainw->currAProf           = sdiag->currProf;
-
-
-   qDebug() << "EXP_APROFILE_GUI -- initPanel(): sdiag->currProf.aprofname -- " << sdiag->currProf.aprofname;
+sdiag->auto_name_passed( protoname, aprofname );
+sdiag->currProf.protoGUID = currProto->protoGUID;
+sdiag->currProf.protoID   = currProto->protoID;
+sdiag->initPanels();
+mainw->currAProf = sdiag->currProf;
 }
 
 void US_ExperGuiAProfile::reset_sdiag( void )
@@ -3888,6 +3987,10 @@ void US_ExperGuiAProfile::reset_sdiag( void )
 
 void US_ExperGuiAProfile::savePanel()
 {
+   if ( !sdiag->profileUsableFor( mainw->currProto ) )
+   {
+      return;
+   }
 DbgLv(1) << "EGAp:svP:  sdiag savePanels()";
    sdiag->savePanels();
    mainw->currAProf = sdiag->currProf;
@@ -4091,16 +4194,16 @@ DbgLv(1) << "EGUp:inP: ck: run proj cent solu epro"
        if ( rpRotor->importData && !rpRotor->importDataDisk.isEmpty() )
 	 {
 	   pb_submit -> disconnect();
-	   connect( pb_submit,    SIGNAL( clicked()          ),
-		    this,         SLOT  ( submitExperiment_confirm_dataDisk() ) );
+	   connect( pb_submit,    &QAbstractButton::clicked,
+		    this,         &US_ExperGuiUpload::submitExperiment_confirm_dataDisk );
        
 	 }
      }
    else //PD
      {
        pb_submit -> disconnect();
-       connect( pb_submit,    SIGNAL( clicked()          ),
-		this,         SLOT  ( submitExperiment_confirm_protDev() ) );
+       connect( pb_submit,    &QAbstractButton::clicked,
+		this,         &US_ExperGuiUpload::submitExperiment_confirm_protDev );
        
        pb_submit->show();
        pb_saverp->hide();
@@ -4146,119 +4249,140 @@ DbgLv(1) << "EGUp:inP: ck: run proj cent solu epro"
    
    //[ABDE] Here, check for existence of valid extinction profiles for analytes (and optionally buffers) in the MWL-channels 
    //If not, inform user, disable "Submit"/"Save Protocol" buttons
-   if ( mainw->us_abde_mode )
+     if ( mainw->us_abde_mode || mainw->us_velmwl_mode )
      {
-       qDebug() << "Submit::init: ABDE_MODE ";
-       QStringList msg_to_user;
-       
-       //first, check if this is abde-mixed (MWL & SWL) experiement
-       //disallow, and enforce to be either MWL or SWL
-       
-       //second, if MWL, enforce it to be MWL-DECONV.
-       //meaning each non-ref. channel must have solution with 2 solutes... 
-       if ( !ifMixedABDE( msg_to_user ) )
-       	 {
-       	   pb_submit->setEnabled( false );
-       	   pb_saverp->setEnabled( false );
+        QString e_mode     = ( mainw->us_abde_mode ) ? "ABDE" : "VEL-MWL";
+        QString e_mode_mwl = ( mainw->us_abde_mode ) ? "ABDE-MWL" : "VEL-MWL";
+        qDebug() << "Submit::init: " << e_mode << "_MODE ";
+        QStringList msg_to_user;
 
-       	   msg_to_user.removeDuplicates();
-        
-       	   QMessageBox::critical( this,
-       				  tr( "ATTENTION: Invalid Ranges Settings (ABDE)" ),
-       				  msg_to_user.join("\n") +
-       				  tr("\n\nCurrent Ranges settings do not correspond to either multi-wavelength (MWL) or "
-       				     "single-wavelength (SWL) experiment."
-       				     "\nPlease modify wavelengths settings in the tab 7:Ranges, to ensure "
-				     "all channels are either MWL or SWL."
-       				     "\n\nSaving protocol or run submission to the Optima are not possible "
-       				     "until this problem is resolved."));
-	   return;
-	 }
+        //first, check if this is abde-mixed (MWL & SWL) experiement
+        //disallow, and enforce to be either MWL or SWL
 
-             
-       if ( !extinctionProfilesExist( msg_to_user ) )
-       	 {
-       	   pb_submit->setEnabled( false );
-       	   pb_saverp->setEnabled( false );
+        //second, if MWL, enforce it to be MWL-DECONV.
+        //meaning each non-ref. channel must have solution with 2 solutes...
+        if ( !ifMixedABDE( msg_to_user ) )
+        {
+           pb_submit->setEnabled( false );
+           pb_saverp->setEnabled( false );
 
-       	   msg_to_user.removeDuplicates();
+           msg_to_user.removeDuplicates();
 
-	   if (msg_to_user.join(",").contains("Single Analyte Defined;"))
-	     {
-	       QMessageBox::critical( this,
-				      tr( "ATTENTION: Solution with a Single Analyte (MWL-ABDE)" ),
-				      msg_to_user.join("\n") +
-				      tr("\n\nThe solution for the above specified channel has only "
-					 "one analyte. At least two analytes with valid extinction profiles "
-					 "are required for the currently defined MWL-ABDE experiment.\n"
-					 "Please modify the solution, or select a different one to satisfy these "
-					 "requirements."
-					 "\n\nSaving protocol or run submission to the Optima are not possible "
-					 "until this problem is resolved."));
-	     }
-	   else if (msg_to_user.join(",").contains(" Invalid Extinction Profile(s);"))
-	     {
-	       QMessageBox::critical( this,
-				      tr( "ATTENTION: Invalid Extinction Profile(s) (MWL-ABDE)" ),
-				      msg_to_user.join("\n") +
-				      tr("\n\nPlease upload valid extinction profiles for above specified analytes "
-					 "and/or buffers using following UltraScan's programs: \n\"Database:Manage Analytes\""
-					 "\n\"Database:Manage Buffer Data\"\n\n"
-					 "Saving protocol or run submission to the Optima are not possible "
-					 "until this problem is resolved."));
-	     }
-	   else
-	     {
-	       QMessageBox::critical( this,
-				      tr( "ATTENTION: Invalid Extinction Profiles (ABDE)" ),
-				      msg_to_user.join("\n") +
-				      tr("\n\nPlease upload valid extinction profiles for above specified analytes "
-					 "and/or buffers using following UltraScan's programs: \n\"Database:Manage Analytes\""
-					 "\n\"Database:Manage Buffer Data\"\n\n"
-					 "Saving protocol or run submission to the Optima are not possible "
-					 "until this problem is resolved."));
-	     }
-	   return;
-       	 }
+           QString otype_channs = ( e_mode.contains( "ABDE" ) ) ? tr( "\n\nCurrent Ranges settings do not correspond to "
+                                                                      "either multi-wavelength (MWL) or "
+                                                                      "single-wavelength (SWL) experiment."
+                                                                      "\nPlease modify wavelengths settings in the tab "
+                                                                      "7:Ranges, to ensure "
+                                                                      "all channels are either MWL or SWL."
+                                                                      "\n\nSaving protocol or run submission to the Optima "
+                                                                      "are not possible "
+                                                                      "until this problem is resolved." )
+                                                                : tr( "\n\nCurrent Ranges settings do not correspond to "
+                                                                      "multi-wavelength (MWL) experiment."
+                                                                      "\nPlease modify wavelengths settings in the tab "
+                                                                      "7:Ranges, to ensure "
+                                                                      "all channels are MWL."
+                                                                      "\n\nSaving protocol or run submission to the Optima "
+                                                                      "are not possible "
+                                                                      "until this problem is resolved." );
 
-       //Check for the correct settings in AProfile for 'Use Reference#'
-       if ( !useReferenceNumbersSet( msg_to_user ) )
-	 {
-	   pb_submit->setEnabled( false );
-	   pb_saverp->setEnabled( false );
-	   
-	   msg_to_user.removeDuplicates();
-	   
-	   QMessageBox::critical( this,
-				  tr( "ATTENTION: Reference Channels NOT set Properly (ABDE)" ),
-				  msg_to_user.join("\n") +
-				  tr("\n\nPlease define references for all sample channels "
-				     "in the tab 8. AProfile: ABDE Settings. \n\n"
-				     "Saving protocol or run submission to the Optima are not possible "
-				     "until this problem is resolved."));
-	   return;
-	 }
+           QMessageBox::critical(
+              this, tr( "ATTENTION: Invalid Ranges Settings (" ) + e_mode + tr( ")" ), msg_to_user.join( "\n" ) + otype_channs );
+           return;
+        }
 
-       //Check for Matching Wvls in Refs. && Samples:
-       if ( !samplesReferencesWvlsMatch( msg_to_user ) )
-	 {
-	   pb_submit->setEnabled( false );
-	   pb_saverp->setEnabled( false );
-	   
-	   msg_to_user.removeDuplicates();
 
-	   QMessageBox::critical( this,
-				  tr( "ATTENTION: Ranges Settings for Refs./Samples are Incorrect (ABDE)" ),
-				  msg_to_user.join("\n") +
-				  tr("\n\nPlease revise wavelengths settings "
-				     "in the tab 7:Ranges to correct the above error(s). \n\n"
-				     "Saving protocol or run submission to the Optima are not possible "
-				     "until this problem is resolved."));
-	   return;
-	 }
+        if ( !extinctionProfilesExist( msg_to_user ) )
+        {
+           pb_submit->setEnabled( false );
+           pb_saverp->setEnabled( false );
+
+           msg_to_user.removeDuplicates();
+
+           if ( msg_to_user.join( "," ).contains( "Single Analyte Defined;" ) )
+           {
+              QMessageBox::critical( this,
+                                     tr( "ATTENTION: Solution with a Single Analyte (" ) + e_mode + tr( ")" ),
+                                     msg_to_user.join( "\n" ) +
+                                        tr( "\n\nThe solution for the above specified channel has "
+                                            "only "
+                                            "one analyte. At least two analytes with valid "
+                                            "extinction profiles "
+                                            "are required for the currently defined " ) +
+                                        e_mode_mwl +
+                                        tr( " experiment.\n"
+                                            "Please modify the solution, or select a different one "
+                                            "to satisfy these "
+                                            "requirements."
+                                            "\n\nSaving protocol or run submission to the Optima "
+                                            "are not possible "
+                                            "until this problem is resolved." ) );
+           }
+           else if ( msg_to_user.join( "," ).contains( " Invalid Extinction Profile(s);" ) )
+           {
+              QMessageBox::critical( this,
+                                     tr( "ATTENTION: Invalid Extinction Profile(s) (" ) + e_mode_mwl + tr( ")" ),
+                                     msg_to_user.join( "\n" ) + tr( "\n\nPlease upload valid extinction profiles for "
+                                                                    "above specified analytes "
+                                                                    "and/or buffers using following UltraScan's "
+                                                                    "programs: \n\"Database:Manage Analytes\""
+                                                                    "\n\"Database:Manage Buffer Data\"\n\n"
+                                                                    "Saving protocol or run submission to the Optima are "
+                                                                    "not possible "
+                                                                    "until this problem is resolved." ) );
+           }
+           else
+           {
+              QMessageBox::critical( this,
+                                     tr( "ATTENTION: Invalid Extinction Profiles (" ) + e_mode_mwl + tr( ")" ),
+                                     msg_to_user.join( "\n" ) + tr( "\n\nPlease upload valid extinction profiles for "
+                                                                    "above specified analytes "
+                                                                    "and/or buffers using following UltraScan's "
+                                                                    "programs: \n\"Database:Manage Analytes\""
+                                                                    "\n\"Database:Manage Buffer Data\"\n\n"
+                                                                    "Saving protocol or run submission to the Optima are "
+                                                                    "not possible "
+                                                                    "until this problem is resolved." ) );
+           }
+           return;
+        }
+
+        // Check for the correct settings in AProfile for 'Use Reference#':
+        // ABDE only:
+        if ( !useReferenceNumbersSet( msg_to_user ) && !mainw->us_velmwl_mode )
+        {
+           pb_submit->setEnabled( false );
+           pb_saverp->setEnabled( false );
+
+           msg_to_user.removeDuplicates();
+
+           QMessageBox::critical( this,
+                                  tr( "ATTENTION: Reference Channels NOT set Properly (ABDE)" ),
+                                  msg_to_user.join( "\n" ) + tr( "\n\nPlease define references for all sample channels "
+                                                                 "in the tab 8. AProfile: ABDE Settings. \n\n"
+                                                                 "Saving protocol or run submission to the Optima are not possible "
+                                                                 "until this problem is resolved." ) );
+           return;
+        }
+
+        //Check for Matching Wvls in Refs. && Samples:
+        if ( !samplesReferencesWvlsMatch( msg_to_user ) && !mainw->us_velmwl_mode )
+        {
+           pb_submit->setEnabled( false );
+           pb_saverp->setEnabled( false );
+
+           msg_to_user.removeDuplicates();
+
+           QMessageBox::critical( this,
+                                  tr( "ATTENTION: Ranges Settings for Refs./Samples are Incorrect (ABDE)" ),
+                                  msg_to_user.join( "\n" ) + tr( "\n\nPlease revise wavelengths settings "
+                                                                 "in the tab 7:Ranges to correct the above error(s). \n\n"
+                                                                 "Saving protocol or run submission to the Optima are not possible "
+                                                                 "until this problem is resolved." ) );
+           return;
+        }
      }
 
-     
    //DEBUG
    //Opt system check, what cells will be uvvis and/or interference
    QStringList oprof   = sibLValue( "optical", "profiles" );
@@ -4688,6 +4812,12 @@ bool US_ExperGuiUpload::ifMixedABDE( QStringList&  msg_to_user)
 
   if ( all_wvl_types.size() != 1 )
     all_chann_same_wvl_type = false;
+
+  // here check for VEL-MWL: if all_wvl_types[0] != "MWL" - must be all MWL!!
+  if ( all_wvl_types[0] != "MWL" && mainw->us_velmwl_mode )
+  {
+     all_chann_same_wvl_type = false;
+  }
 
   qDebug() << "[in ifMixedABDE()] " <<  msg_to_user;
   

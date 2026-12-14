@@ -14,6 +14,7 @@
 # Expected variables (passed via -D on the cmake -P command line):
 #   STAGE_DIR           - Root of the staged directory tree
 #   WINDEPLOYQT         - Path to windeployqt.exe
+#   APP_PROGRAM_MANIFEST - Generated manifest of required APP target outputs
 #   BIN_DIR             - Build-tree bin/ containing us.exe and us_*.exe
 #   LIB_DIR             - Build-tree lib/ (currently unused by this script)
 #   ETC_SOURCE_DIR      - Source etc/ directory
@@ -76,24 +77,9 @@ file(MAKE_DIRECTORY "${S_LIB}")
 file(MAKE_DIRECTORY "${S_PLUG}")
 
 # =========================================================================
-# 1) Copy us.exe into bin/
+# 1) Copy declared core APP executables into bin/
 # =========================================================================
-if(EXISTS "${BIN_DIR}/us.exe")
-    message(STATUS "Copying us.exe → ${S_BIN}/")
-    file(COPY "${BIN_DIR}/us.exe" DESTINATION "${S_BIN}")
-else()
-    message(FATAL_ERROR "[WinDeploy] us.exe not found in ${BIN_DIR}")
-endif()
-
-# =========================================================================
-# 2) Copy companion us_*.exe executables into bin/
-# =========================================================================
-file(GLOB extra_exes "${BIN_DIR}/us_*.exe")
-foreach(exe ${extra_exes})
-    get_filename_component(exe_name "${exe}" NAME)
-    message(STATUS "  Copying program: ${exe_name}")
-    file(COPY "${exe}" DESTINATION "${S_BIN}")
-endforeach()
+include("${CMAKE_CURRENT_LIST_DIR}/../StageAppPrograms.cmake")
 
 # =========================================================================
 # 3) Copy all non-Qt runtime DLLs from BIN_DIR into staged bin/
@@ -289,7 +275,7 @@ if(NOT EXISTS "${S_PLUG}/sqldrivers/qsqlite.dll")
     endforeach()
 
     if(NOT _QSQLITE_FOUND)
-        message(WARNING
+        message(FATAL_ERROR
             "[WinDeploy] sqldrivers/qsqlite.dll not found. "
             "Qt Assistant search will not work without it. "
             "Searched: ${_QSQLITE_SEARCH_DIRS}.")
@@ -363,25 +349,37 @@ if(ASSISTANT_EXE AND EXISTS "${ASSISTANT_EXE}")
         ERROR_VARIABLE  _e
     )
     if(NOT _r EQUAL 0)
-        message(WARNING "[WinDeploy] windeployqt on assistant.exe exited with code ${_r}")
-        message(STATUS  "  stderr: ${_e}")
+        message(FATAL_ERROR
+            "[WinDeploy] windeployqt on assistant.exe exited with code ${_r}. "
+            "Qt Assistant is required by the application help system. stderr: ${_e}")
     endif()
 else()
-    message(STATUS "[WinDeploy] ASSISTANT_EXE not provided — help system may not work")
+    message(FATAL_ERROR
+        "[WinDeploy] Qt Assistant was not found. assistant.exe is required by "
+        "the application help system.")
 endif()
 
 # =========================================================================
 # 8) Copy manual.qch / manual.qhc into bin/
 #    Mirrors MacDeploy.cmake section 10.
 # =========================================================================
-if(QCH_DIR)
-    foreach(_qch_file manual.qch manual.qhc)
-        if(EXISTS "${QCH_DIR}/${_qch_file}")
-            message(STATUS "  Copying ${_qch_file} → bin/")
-            file(COPY "${QCH_DIR}/${_qch_file}" DESTINATION "${S_BIN}")
-        endif()
-    endforeach()
+if(NOT QCH_DIR)
+    message(FATAL_ERROR "[WinDeploy] QCH_DIR not set; application help cannot be packaged")
 endif()
+foreach(_qch_file manual.qch manual.qhc)
+    set(_qch_path "${QCH_DIR}/${_qch_file}")
+    if(NOT EXISTS "${_qch_path}")
+        message(FATAL_ERROR
+            "[WinDeploy] Required help file is missing: ${_qch_path}. "
+            "Ensure Sphinx and qhelpgenerator completed successfully before packaging.")
+    endif()
+    file(SIZE "${_qch_path}" _qch_size)
+    if(_qch_size EQUAL 0)
+        message(FATAL_ERROR "[WinDeploy] Required help file is empty: ${_qch_path}")
+    endif()
+    message(STATUS "  Copying ${_qch_file} → bin/")
+    file(COPY "${_qch_path}" DESTINATION "${S_BIN}")
+endforeach()
 
 # =========================================================================
 # 9) Copy etc/ and somo/
@@ -401,9 +399,11 @@ endif()
 # 9b) Stage SoMo binaries and libraries
 #     Mirrors MacDeploy.cmake section 11b.
 # =========================================================================
+# Do not reimport stale core APP outputs from the legacy source bin directory.
 if(SOMO_BIN_DIR AND EXISTS "${SOMO_BIN_DIR}")
     message(STATUS "[WinDeploy] Staging SoMo binaries from ${SOMO_BIN_DIR} → bin/")
-    file(GLOB _somo_exes "${SOMO_BIN_DIR}/*.exe")
+    file(GLOB _somo_exes "${SOMO_BIN_DIR}/us3_*.exe" "${SOMO_BIN_DIR}/us_somo*.exe"
+        "${SOMO_BIN_DIR}/us_admin.exe" "${SOMO_BIN_DIR}/us_saxs_cmds_t.exe")
     foreach(_exe ${_somo_exes})
         get_filename_component(_exe_name "${_exe}" NAME)
         message(STATUS "  SoMo binary: ${_exe_name}")
@@ -411,6 +411,31 @@ if(SOMO_BIN_DIR AND EXISTS "${SOMO_BIN_DIR}")
     endforeach()
 else()
     message(STATUS "[WinDeploy] SoMo bin dir not provided or not yet built — skipping SoMo binary staging")
+endif()
+
+
+# =========================================================================
+# 9c) Fetch and stage rasmol (used by SoMo's PDB/molecule viewer)
+#     Mirrors MacDeploy.cmake section 11c. Statically-linked SDL3 build from
+#     https://github.com/ehb54/rasmol (somo-modernize branch); no separate
+#     runtime dependencies. Best-effort: a network failure here does not
+#     fail the packaging build, it just leaves the SoMo molecule-viewer
+#     feature unavailable.
+# =========================================================================
+set(_rasmol_base_url "https://raw.githubusercontent.com/ehb54/rasmol/somo-modernize/binaries/windows-x86_64")
+message(STATUS "[WinDeploy] Fetching rasmol (windows-x86_64) → bin/")
+file(DOWNLOAD "${_rasmol_base_url}/rasmol.exe" "${S_BIN}/rasmol.exe" STATUS _rasmol_dl_status)
+list(GET _rasmol_dl_status 0 _rasmol_dl_code)
+if(_rasmol_dl_code EQUAL 0)
+    file(DOWNLOAD "${_rasmol_base_url}/rasmol.hlp" "${S_BIN}/rasmol.hlp" STATUS _rasmol_hlp_status)
+    list(GET _rasmol_hlp_status 0 _rasmol_hlp_code)
+    if(NOT _rasmol_hlp_code EQUAL 0)
+        message(WARNING "[WinDeploy] Failed to download rasmol.hlp — rasmol help will be unavailable")
+    endif()
+else()
+    list(GET _rasmol_dl_status 1 _rasmol_dl_msg)
+    message(WARNING "[WinDeploy] Failed to download rasmol.exe (${_rasmol_dl_msg}) — SoMo molecule viewer will be unavailable")
+    file(REMOVE "${S_BIN}/rasmol.exe")
 endif()
 
 if(SOMO_LIB_DIR AND EXISTS "${SOMO_LIB_DIR}")
@@ -449,6 +474,11 @@ if(LICENSE_FILE AND EXISTS "${LICENSE_FILE}")
     endif()
 endif()
 
+if(VERSION_FILE AND EXISTS "${VERSION_FILE}")
+    message(STATUS "[WinDeploy] Copying VERSION")
+    file(COPY "${VERSION_FILE}" DESTINATION "${STAGE_DIR}")
+endif()
+
 # =========================================================================
 # 11) Write a qt.conf alongside us.exe so Qt locates plugins/ and the
 #     DLLs in bin/ without relying on registry entries or a PATH search.
@@ -473,6 +503,8 @@ if(EXISTS "${S_BIN}/assistant.exe")
     # assistant.exe lives in bin/ alongside us.exe; it shares qt.conf
     message(STATUS "  qt.conf covers assistant.exe (shared bin/ location)")
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/../ValidateAppHelp.cmake")
 
 # =========================================================================
 # Summary

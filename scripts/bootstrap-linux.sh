@@ -230,16 +230,20 @@ if [ "$DISTRO_FAMILY" = "debian" ]; then
   # gperf: required by the Qt5/Qt6 qtbase vcpkg port for keyword hash tables
   # bison: required by libmariadb connector port (SQL parser grammar)
   # flex: required by libmariadb connector port (SQL lexer)
-  # libtime-piece-perl: provides Time::Piece, required by the OpenSSL Configure
-  #   script invoked during vcpkg's openssl port build.  It is a core Perl module
-  #   but is split into a separate package on Ubuntu/Debian and is not installed
-  #   by default on GitHub-hosted Ubuntu 24.04 runners.
+  # perl: provides Time::Piece (used by the OpenSSL Configure script invoked
+  #   during vcpkg's openssl port build). Time::Piece lives in perl-modules-X.YY,
+  #   pulled in by the "perl" metapackage -- NOT by "perl-base", which is all
+  #   that's guaranteed present on minimal/CI images. There is no standalone
+  #   "libtime-piece-perl" package on Ubuntu/Debian (verified: no such package
+  #   exists in any Ubuntu or Debian suite) -- depend on "perl" instead, since
+  #   its name and Time::Piece bundling are stable across releases, unlike the
+  #   versioned perl-modules-X.YY package.
   PKGS_CODEGEN=(
     nasm
     gperf
     bison
     flex
-    libtime-piece-perl
+    perl
   )
 
   # --- Python (Sphinx documentation) ----------------------------------------
@@ -345,9 +349,15 @@ if [ "$DISTRO_FAMILY" = "debian" ]; then
   # --- MPI (optional, --hpc flag) -------------------------------------------
   # Required only for the HPC build profile (mpicxx must be on PATH).
   # Using openmpi as the default; mpich is an acceptable substitute.
+  # libgomp1: OpenMPI's runtime (libmpi.so) links against libgomp for its
+  #   atomics/threading fallback. Not pulled in by build-essential on minimal
+  #   images (Docker/WSL bare Ubuntu), so it must be listed explicitly or
+  #   us_mpi_analysis fails to link/run with "libgomp.so.1: cannot open
+  #   shared object file".
   PKGS_HPC=(
     libopenmpi-dev
     openmpi-bin
+    libgomp1
   )
 
 elif [ "$DISTRO_FAMILY" = "rhel" ]; then
@@ -355,10 +365,10 @@ elif [ "$DISTRO_FAMILY" = "rhel" ]; then
   # --- Core build toolchain -------------------------------------------------
   # gcc-c++: the g++ equivalent on RHEL/Rocky — vcpkg checks for c++ compiler
   # gcc-toolset-13: provides GCC 13 on Rocky/RHEL 8 via SCL.
-  #   Rocky 8's default GCC 8.5 is incompatible with Qt 6.10's C++17 noexcept
-  #   correctness checks (static_assert failures in qcomparehelpers.h).
-  #   GCC 13 matches the compiler used on Ubuntu 24.04 and builds Qt 6.10 cleanly.
-  #   Activation: warm-cache.sh and build.sh source the toolset environment
+  #   Rocky 8's default GCC 8.5 cannot build Qt 6.12: since Qt 6.10 its C++17
+  #   noexcept correctness checks fail (static_assert in qcomparehelpers.h).
+  #   GCC 13 matches the compiler used on Ubuntu 24.04 and builds Qt 6.12 cleanly.
+  #   Activation: build-toolchain.sh and build.sh source the toolset environment
   #   before invoking vcpkg.
   # ninja-build: from EPEL — the generator used by every CMake preset
   # cmake: RHEL 8 BaseOS ships cmake 3.26+ which satisfies our >= 3.21 requirement
@@ -436,22 +446,28 @@ elif [ "$DISTRO_FAMILY" = "rhel" ]; then
 
   # --- Python (Sphinx documentation) ----------------------------------------
   # python3 / python3-pip: same role as on Debian.
-  # python39 / python39-pip: Rocky/RHEL 8 ships Python 3.6 as the system default,
-  #   which is too old for vcpkg's meson port (requires >= 3.7).  python39 installs
+  # python3.12 / python3.12-pip: Rocky/RHEL 8 ships Python 3.6 as the system default,
+  #   which is too old for vcpkg's meson port (requires >= 3.10).  python3.12 installs
   #   as a parallel alternative; the post-install section below registers it via
-  #   update-alternatives so that `python3` resolves to 3.9 for vcpkg and Sphinx.
-  #   Newer RHEL-family releases (e.g. Rocky/RHEL/OL 9) already ship a
-  #   sufficiently new python3 by default and may not even offer a "python39"
+  #   update-alternatives so that `python3` resolves to 3.12 for vcpkg and Sphinx.
+  #   Newer RHEL-family releases (e.g. RHEL/OL 10) already ship a
+  #   sufficiently new python3 by default and may not even offer a "python3.12"
   #   package, so only request it when the currently active python3 is too old
   #   -- otherwise it shows up as "to install" on every run and can fail outright
   #   on distros where that package doesn't exist.
+  #   When python3.12 is already installed (e.g. by the toolchain image) and
+  #   already registered as python3, the version check passes, but its pip
+  #   still has to be requested: python3-pip only serves the system Python
+  #   3.6, and build.sh installs Sphinx with `python3 -m pip`.
   PKGS_PYTHON=(
     python3
     python3-pip
   )
   if ! command -v python3 >/dev/null 2>&1 || \
-     ! python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 7) else 1)' 2>/dev/null; then
-    PKGS_PYTHON+=(python39 python39-pip)
+     ! python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 10) else 1)' 2>/dev/null; then
+    PKGS_PYTHON+=(python3.12 python3.12-pip)
+  elif rpm -q python3.12 >/dev/null 2>&1; then
+    PKGS_PYTHON+=(python3.12-pip)
   fi
 
   # --- OpenGL / graphics headers --------------------------------------------
@@ -501,7 +517,7 @@ elif [ "$DISTRO_FAMILY" = "rhel" ]; then
   # xcb-util-keysyms-devel: xcb-keysyms — required by Qt xcb syslibs test (CRB)
   # xcb-util-renderutil-devel: xcb-renderutil — required by Qt xcb syslibs test (CRB)
   # xcb-util-wm-devel: xcb-wm — required by Qt xcb syslibs test (CRB)
-  # Qt 6.10 hard-errors if FEATURE_xcb_syslibs=ON but TEST_xcb_syslibs fails;
+  # Qt 6.12 hard-errors if FEATURE_xcb_syslibs=ON but TEST_xcb_syslibs fails;
   # all packages above must be present for the test to pass.
  PKGS_XCB=(
      libxcb-devel
@@ -560,8 +576,11 @@ elif [ "$DISTRO_FAMILY" = "rhel" ]; then
   #   On Rocky 8 the wrapper lands in /usr/lib64/openmpi/bin/mpicxx and
   #   /usr/lib64/openmpi/bin is NOT on PATH by default.  We add it explicitly
   #   in the post-install section when --hpc is requested.
+  # libgomp: OpenMPI's runtime (libmpi.so) links against libgomp for its
+  #   atomics/threading fallback (see matching Debian-family comment above).
   PKGS_HPC=(
     openmpi-devel
+    libgomp
   )
 
 fi  # end distro-family package list definitions
@@ -614,7 +633,7 @@ if [ "$DRY_RUN" = true ]; then
     log "  ${SUDO:+$SUDO }dnf install -y epel-release"
     log "  ${SUDO:+$SUDO }dnf config-manager --set-enabled crb  # or powertools on older Rocky 8"
     log "  ${SUDO:+$SUDO }dnf install -y ${ALL_PKGS[*]}"
-    log "  update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.9 39"
+    log "  update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 312"
   fi
   exit 0
 fi
@@ -685,12 +704,21 @@ if [ "$DISTRO_FAMILY" = "debian" ]; then
   fi
 
   log "Installing packages..."
+  # set -e already aborts on a failed apt-get, but a bad package name buries
+  # apt's "Unable to locate package" line mid-output -- this wrapper adds a
+  # final, unambiguous failure message naming exactly what didn't install
+  # (rather than the run silently reporting the same packages missing again
+  # on the next invocation, as happened with the now-fixed libtime-piece-perl
+  # name above, which never existed as an apt package on any Ubuntu/Debian
+  # suite).
   if [ "$NON_INTERACTIVE" = true ]; then
     DEBIAN_FRONTEND=noninteractive ${SUDO:+$SUDO} apt-get install -y \
       --no-install-recommends \
-      "${PKGS_TO_INSTALL[@]}"
+      "${PKGS_TO_INSTALL[@]}" \
+      || die "apt-get install failed for: ${PKGS_TO_INSTALL[*]} (check package names for this distro/release)"
   else
-    ${SUDO:+$SUDO} apt-get install -y "${PKGS_TO_INSTALL[@]}"
+    ${SUDO:+$SUDO} apt-get install -y "${PKGS_TO_INSTALL[@]}" \
+      || die "apt-get install failed for: ${PKGS_TO_INSTALL[*]} (check package names for this distro/release)"
   fi
 
 elif [ "$DISTRO_FAMILY" = "rhel" ]; then
@@ -736,7 +764,7 @@ fi
 # It is NOT on PATH by default — it must be activated via scl or by sourcing
 # the enable script.  We write a profile.d snippet so that CC/CXX are set
 # for all subsequent shells and subprocesses, and also activate it for the
-# current shell session so warm-cache.sh and build.sh pick it up immediately.
+# current shell session so build-toolchain.sh and build.sh pick it up immediately.
 if [ "$DISTRO_FAMILY" = "rhel" ] && [ -f /opt/rh/gcc-toolset-13/enable ]; then
   GCC13_PROFILE="/etc/profile.d/gcc-toolset-13.sh"
   if [ ! -f "$GCC13_PROFILE" ]; then
@@ -744,7 +772,7 @@ if [ "$DISTRO_FAMILY" = "rhel" ] && [ -f /opt/rh/gcc-toolset-13/enable ]; then
     ${SUDO:+$SUDO} bash -c "cat > ${GCC13_PROFILE}" <<'EOF'
 # Added by UltraScan3 bootstrap-linux.sh
 # Activates GCC 13 from gcc-toolset-13 for all shells on Rocky/RHEL 8.
-# Rocky 8's default GCC 8.5 cannot build Qt 6.10 (C++17 noexcept failures).
+# Rocky 8's default GCC 8.5 cannot build Qt 6.12 (C++17 noexcept failures).
 source /opt/rh/gcc-toolset-13/enable
 EOF
   fi
@@ -755,25 +783,25 @@ EOF
 fi
 
 # =============================================================================
-# POST-INSTALL: RHEL PYTHON 3.9 ALTERNATIVES
+# POST-INSTALL: RHEL PYTHON 3.12 ALTERNATIVES
 # =============================================================================
 # Rocky/RHEL 8 ships Python 3.6 as the system default, which is too old for
-# vcpkg's meson port (requires >= 3.7).  python39 installs as a parallel
-# alternative at /usr/bin/python3.9.  We register it via update-alternatives
+# vcpkg's meson port (requires >= 3.10).  python3.12 installs as a parallel
+# alternative at /usr/bin/python3.12.  We register it via update-alternatives
 # with priority 100 (higher than any typical system alternative) and then
 # explicitly set it as the current default so the change takes effect
 # immediately in this shell session without relying on priority ordering.
 # Only touch update-alternatives (which requires sudo) when the currently
 # active python3 is actually too old; otherwise this would re-run on every
 # invocation and prompt for sudo even when nothing needs to change.
-if [ "$DISTRO_FAMILY" = "rhel" ] && [ -x /usr/bin/python3.9 ]; then
-  if ! python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 7) else 1)' 2>/dev/null; then
-    log "Registering python3.9 as the default python3 via update-alternatives..."
-    ${SUDO:+$SUDO} update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.9 100
-    ${SUDO:+$SUDO} update-alternatives --set python3 /usr/bin/python3.9
+if [ "$DISTRO_FAMILY" = "rhel" ] && [ -x /usr/bin/python3.12 ]; then
+  if ! python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 10) else 1)' 2>/dev/null; then
+    log "Registering python3.12 as the default python3 via update-alternatives..."
+    ${SUDO:+$SUDO} update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 100
+    ${SUDO:+$SUDO} update-alternatives --set python3 /usr/bin/python3.12
     log "python3 now resolves to: $(python3 --version 2>&1) at $(command -v python3)"
   else
-    log "python3 ($(python3 --version 2>&1)) already satisfies >= 3.7; skipping update-alternatives."
+    log "python3 ($(python3 --version 2>&1)) already satisfies >= 3.10; skipping update-alternatives."
   fi
 fi
 
@@ -842,5 +870,5 @@ log "Bootstrap complete."
 log ""
 log "Next steps:"
 log "  1. Run 'bash scripts/build.sh --help' to see build options."
-log "  2. First build: 'bash scripts/build.sh --qt5-qwt616'  (or --qt6)"
+log "  2. First build: 'bash scripts/build.sh --qt6'  (or --qt5)"
 log "     (vcpkg will build all library dependencies; allow 30-45 minutes)"

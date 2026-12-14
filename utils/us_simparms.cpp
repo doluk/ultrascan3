@@ -6,11 +6,49 @@
 #include "us_constants.h"
 #include "us_math2.h"
 
+namespace
+{
+// Read an optional attribute of a simparams element; absent leaves field as it is.
+void readNumber( const QXmlStreamAttributes& a, const char* name, double& field )
+{
+   const QString value = a.value( name ).toString();
+   if ( !value.isEmpty() )
+   {
+      field = value.toDouble();
+   }
+}
+
+void readNumber( const QXmlStreamAttributes& a, const char* name, int& field )
+{
+   const QString value = a.value( name ).toString();
+   if ( !value.isEmpty() )
+   {
+      field = value.toInt();
+   }
+}
+
+void readNumber( const QXmlStreamAttributes& a, const char* name, quint32& field )
+{
+   const QString value = a.value( name ).toString();
+   if ( !value.isEmpty() )
+   {
+      field = value.toUInt();
+   }
+}
+
+// A value written so that reading it back gives the same number: 15
+// significant digits keep any decimal a user writes without exposing binary
+// noise.
+QString exact( double value )
+{
+   return QString::number( value, 'g', 15 );
+}
+}
+
 //!< level-conditioned debug print
 #ifndef DbgLv
 #define DbgLv(a) if(dbg_level>=a)qDebug() //!< debug-level-conditioned qDebug()
 #endif
-#define DSS_RESO   100   // default SetSpeedResolution
 #define DSS_LO_RPM 1500  // default SetSpeedLowRpm
 #define DSS_LO_SEC 20    // default SpeedStepLowSec
 
@@ -99,7 +137,7 @@ US_SimulationParameters::SimSpeedProf::SimSpeedProf()
    time_f_scan       = 0;
    time_l_scan       = 0;
    time_e_step       = 0;
-  // sim               = false ;
+   // sim               = false ;
 }
 
 // Set simulation parameter values from an experimental RawData set.
@@ -449,8 +487,7 @@ DbgLv(2) << "SP:iFD: bottom" << bottom;
 }
 
 // Set simulation parameter values from an experimental EditedData set.
-void US_SimulationParameters::initFromData( IUS_DB2* db,
-   US_DataIO::EditedData& editdata, bool incl_speed )
+void US_SimulationParameters::initFromData( IUS_DB2* db, US_DataIO::EditedData& editdata, bool incl_speed, int invID )
 {
    SpeedProfile sp;
    primaryFit                  = NOTHING;
@@ -543,9 +580,7 @@ DbgLv(1) << "SP:iFD:    cp_id" << cp_id;
       int         cpIDsv   = cp_id;
 //DbgLv(2) << "Sim parms:runID" << editdata.runID;
 //DbgLv(2) << "Sim parms:invID" << US_Settings::us_inv_ID();
-      query << "get_experiment_info_by_runID"
-            << editdata.runID
-            << QString::number( US_Settings::us_inv_ID() );
+      query << "get_experiment_info_by_runID" << editdata.runID << QString::number( invID < 0 ? US_Settings::us_inv_ID() : invID );
       db->query( query );
       stat_db = db->lastErrno();
 //DbgLv(2) << "Sim parms:query() stat" << stat_db;
@@ -670,6 +705,52 @@ DbgLv(1) << "SP:rSS:   step" << nsteps << "rotorspeed" << sp.rotorspeed
    return nsteps;
 }
 
+// Replace experiment speed steps with TimeState ones, keeping the experiment scan counts
+void US_SimulationParameters::mergeTimeStateSteps( QVector<SpeedProfile>& speedsteps, QVector<SpeedProfile>& tssteps )
+{
+   const int kstep = speedsteps.count();
+
+   if ( kstep == 0 )
+   {
+      speedsteps = tssteps;
+      return;
+   }
+
+   int kscan = speedsteps[0].scans;
+
+   for ( int jj = 0; jj < tssteps.count(); jj++ )
+   {
+      if ( jj < kstep )
+      {
+         kscan          = speedsteps[jj].scans;
+         speedsteps[jj] = tssteps[jj];
+      }
+      else
+      {
+         speedsteps << tssteps[jj];
+      }
+
+      speedsteps[jj].scans = kscan;
+      tssteps[jj].scans    = kscan;
+   }
+}
+
+// Whether experiment speed steps cover the first and last scan times of a data set
+bool US_SimulationParameters::speedStepsCoverData( const QVector<SpeedProfile>& speedsteps, const US_DataIO::EditedData& editdata )
+{
+   if ( speedsteps.isEmpty() || editdata.scanData.isEmpty() )
+   {
+      return false;
+   }
+
+   // In whole seconds, as the cluster fit (us_mpi_analysis) compares them
+   const int first = static_cast<int>( editdata.scanData.first().seconds );
+   const int last  = static_cast<int>( editdata.scanData.last().seconds );
+
+   // The scans must lie within the run the steps describe
+   return first >= speedsteps.first().time_first && last <= speedsteps.last().time_last;
+}
+
 // Compute the speed steps vector from data scans
 void US_SimulationParameters::computeSpeedSteps(
       QVector< US_DataIO::Scan >* scans,
@@ -689,15 +770,7 @@ void US_SimulationParameters::computeSpeedSteps(
    double  step_secs   = 0.0;
    int     lscx        = 0;
    double  rpm_sum     = rpm;
-   int ss_reso         = 100;
-   // If debug_text so directs, change set_speed_resolution
-   QStringList dbgtxt = US_Settings::debug_text();
-   for ( int ii = 0; ii < dbgtxt.count(); ii++ )
-   {  // If debug text modifies ss_reso, apply it
-      if ( dbgtxt[ ii ].startsWith( "SetSpeedReso" ) )
-         ss_reso       = QString( dbgtxt[ ii ] ).section( "=", 1, 1 ).toInt();
-DbgLv(1) << "SP:cSS: ii ss_reso" << ii << ss_reso << dbgtxt[ii];
-   }
+   double ss_reso      = US_Settings::speedResolution();
 DbgLv(1) << "SP:cSS: scan" << 1 << "rpm time omega2t"
  << rpm << qRound(time1) << (*scans)[ 0 ].omega2t << "ss_reso" << ss_reso;
 
@@ -706,8 +779,8 @@ DbgLv(1) << "SP:cSS: scan" << 1 << "rpm time omega2t"
       rpm              = rpmnext;
       rpmnext          = (*scans)[ ii ].rpm;
       // Get set_speeds, the speeds rounded to nearest 100 (or other resolution)
-      int ss_next      = (int)qRound( rpmnext / (double)ss_reso ) * ss_reso;
-      int ss_curr      = (int)qRound( rpm     / (double)ss_reso ) * ss_reso;
+      int ss_next      = (int)( qRound( rpmnext / ss_reso ) * ss_reso );
+      int ss_curr      = (int)( qRound( rpm     / ss_reso ) * ss_reso );
 DbgLv(1) << "SP:cSS: scan" << (ii+1) << "rpm srpm time omega2t"
  << rpmnext << ss_next << qRound((*scans)[ii].seconds) << (*scans)[ii].omega2t;
 
@@ -824,8 +897,7 @@ void US_SimulationParameters::computeSpeedSteps(
 }
 
 // Set parameters from hardware files, related to rotor and centerpiece
-void US_SimulationParameters::setHardware( IUS_DB2* db, QString rCalID,
-      int cp, int ch )
+bool US_SimulationParameters::setHardware( IUS_DB2* db, QString rCalID, int cp, int ch )
 {
    int dbg_level    = US_Settings::us_debug();
    rotorCalID       = rCalID;
@@ -835,6 +907,7 @@ void US_SimulationParameters::setHardware( IUS_DB2* db, QString rCalID,
    QList< US_AbstractCenterpiece > cp_list;
    QMap < QString, QString       > rotor_map;
    rotor_map.clear();
+   bool hardware_ok = true;
 
    if ( US_AbstractCenterpiece::read_centerpieces( db, cp_list ) )
    {
@@ -854,47 +927,66 @@ void US_SimulationParameters::setHardware( IUS_DB2* db, QString rCalID,
 DbgLv(1) << "sH: cp ch cp_id" << cp << ch << cp_id;
       }
 
-      // Pick up centerpiece info by Centerpiece and Channel indecies
-      QStringList shapes;
-      shapes << "sector" << "standard" << "rectangular" << "band forming"
-             << "meniscus matching" << "circular" << "synthetic";
-      const US_AbstractCenterpiece& centerpiece = cp_list[ cp ];
-      bool found = false;
-      if (!centerpiece.channels.isEmpty() && ch < centerpiece.channels.count()){
-            US_AbstractChannel channel = centerpiece.channels[ch];
-            bottom_position = channel.bottom_position;
-            cp_pathlen = channel.path_length;
-            cp_angle = channel.angle;
-            cp_width = channel.width;
-            cp_sector = qMax( 0, shapes.indexOf( channel.shape ) );
-            band_forming = ( channel.shape == "band forming");
-            found = true;
-         }
-      if (!found){
-         QString shape   = cp_list[ cp ].shape;
-         bottom_position = cp_list[ cp ].bottom_position[ qMin(ch, cp_list[ cp ].bottom_position.count()-1) ];
-         cp_pathlen      = cp_list[ cp ].path_length    [ qMin( ch, cp_list[ cp ].path_length.count()-1) ];
-         cp_angle        = cp_list[ cp ].angle;
-         cp_width        = cp_list[ cp ].width;
-         cp_sector       = qMax( 0, shapes.indexOf( shape ) );
-         band_forming    = ( shape == "band forming" );
+      if ( cp < 0 || cp >= cp_list.size() )
+      {
+         qDebug() << "setHardware: centerpiece index out of range" << cp << ch;
+         hardware_ok = false;
       }
-
+      else
+      {
+         // Pick up centerpiece info by centerpiece and channel indexes:
+         //  per-channel geometry when the centerpiece defines it, else by row.
+         const QStringList shapes = { "sector",   "standard", "rectangular", "band forming", "meniscus matching",
+                                      "circular", "synthetic" };
+         const US_AbstractCenterpiece& centerpiece = cp_list[cp];
+         if ( ch >= 0 && ch < centerpiece.channels.count() )
+         {
+            const US_AbstractChannel& channel = centerpiece.channels[ch];
+            bottom_position = channel.bottom_position;
+            cp_pathlen      = channel.path_length;
+            cp_angle        = channel.angle;
+            cp_width        = channel.width;
+            cp_sector       = qMax( 0, shapes.indexOf( channel.shape ) );
+            band_forming    = ( channel.shape == "band forming" );
+         }
+         else if ( ch < 0 || centerpiece.bottom_position.isEmpty() || centerpiece.path_length.isEmpty() )
+         {
+            qDebug() << "setHardware: channel index out of range" << cp << ch;
+            hardware_ok = false;
+         }
+         else
+         {
+            QString shape   = centerpiece.shape;
+            bottom_position = centerpiece.bottom_position[qMin( ch, centerpiece.bottom_position.count() - 1 )];
+            cp_pathlen      = centerpiece.path_length[qMin( ch, centerpiece.path_length.count() - 1 )];
+            cp_angle        = centerpiece.angle;
+            cp_width        = centerpiece.width;
+            cp_sector       = qMax( 0, shapes.indexOf( shape ) );
+            band_forming    = ( shape == "band forming" );
+         }
+      }
+   }
+   else
+   {
+      hardware_ok = false;
    }
 
    if ( US_Hardware::readRotorMap( db, rotor_map ) )
    {  // Get rotor coefficients by matching calibration ID
-      US_Hardware::rotorValues( rotorCalID, rotor_map, rotorcoeffs );
+      hardware_ok = US_Hardware::rotorValues( rotorCalID, rotor_map, rotorcoeffs ) && hardware_ok;
    }
 
-   else
+   else if ( rotorCalID != "0" )
+   {
       qDebug() << "setHardware:readRotorMap *ERROR*";
+      hardware_ok = false;
+   }
 
-   return;
+   return hardware_ok;
 }
 
 // Set parameters from hardware files, related to rotor and centerpiece (Local)
-void US_SimulationParameters::setHardware( QString rCalID, int cp, int ch )
+bool US_SimulationParameters::setHardware( QString rCalID, int cp, int ch )
 {
    return setHardware( NULL, rCalID, cp, ch );
 }
@@ -922,6 +1014,13 @@ int US_SimulationParameters::load_simparms( QString fname )
       QString astr;
       int     kk;
       speed_step.clear();
+      // Off unless this file gives them.
+      intensity       = IntensitySettings();
+      window          = WindowSettings();
+      schedule        = ScheduleSettings();
+      telemetry       = TelemetrySettings();
+      interference    = InterferenceSettings();
+      wavelength_scan = WavelengthScanSettings();
 
       while ( ! xml.atEnd() )
       {
@@ -1039,6 +1138,89 @@ int US_SimulationParameters::load_simparms( QString fname )
             speed_step.append( sp );
          }
 
+         else if ( xml.isStartElement() && xml.name() == "intensity" )
+         {
+            a               = xml.attributes();
+            intensity       = IntensitySettings();
+            intensity.given = true;
+            readNumber( a, "source_counts", intensity.source_counts );
+            readNumber( a, "read_noise", intensity.read_noise );
+            readNumber( a, "shot_noise", intensity.shot_noise );
+            readNumber( a, "dark", intensity.dark );
+            intensity.curved = a.value( "profile" ).toString() != "flat";
+         }
+
+         else if ( xml.isStartElement() && xml.name() == "window" )
+         {
+            a            = xml.attributes();
+            window       = WindowSettings();
+            window.given = true;
+            readNumber( a, "start", window.start );
+            readNumber( a, "end", window.end );
+            readNumber( a, "resolution", window.resolution );
+            readNumber( a, "meniscus_artifact", window.meniscus_artifact );
+         }
+
+         else if ( xml.isStartElement() && xml.name() == "interference" )
+         {
+            a                  = xml.attributes();
+            interference       = InterferenceSettings();
+            interference.given = true;
+            readNumber( a, "start", interference.start );
+            readNumber( a, "points", interference.points );
+            readNumber( a, "resolution", interference.resolution );
+            readNumber( a, "scale", interference.scale );
+            readNumber( a, "random", interference.random );
+            readNumber( a, "offset", interference.offset );
+            readNumber( a, "structure", interference.structure );
+            readNumber( a, "jump_rate", interference.jump_rate );
+            readNumber( a, "step_fraction", interference.step_fraction );
+            readNumber( a, "meniscus_artifact", interference.meniscus_artifact );
+         }
+
+         else if ( xml.isStartElement() && xml.name() == "wavelength_scan" )
+         {
+            a                     = xml.attributes();
+            wavelength_scan       = WavelengthScanSettings();
+            wavelength_scan.given = true;
+            readNumber( a, "position", wavelength_scan.position );
+            readNumber( a, "start", wavelength_scan.start );
+            readNumber( a, "end", wavelength_scan.end );
+            readNumber( a, "step", wavelength_scan.step );
+         }
+
+         else if ( xml.isStartElement() && xml.name() == "point" && wavelength_scan.given )
+         { // A spectrum point of the wavelength scan above
+            a = xml.attributes();
+            wavelength_scan.spectrum.insert( a.value( "wavelength" ).toString().toDouble(),
+                                             a.value( "extinction" ).toString().toDouble() );
+         }
+
+         else if ( xml.isStartElement() && xml.name() == "schedule" )
+         {
+            a              = xml.attributes();
+            schedule       = ScheduleSettings();
+            schedule.given = true;
+            for ( const QString& value : a.value( "slots" ).toString().split( ",", Qt::SkipEmptyParts ) )
+            {
+               schedule.slot_seconds << value.trimmed().toDouble();
+            }
+            readNumber( a, "slot", schedule.slot );
+            readNumber( a, "wavelength_seconds", schedule.wavelength_seconds );
+            readNumber( a, "interval", schedule.interval );
+         }
+
+         else if ( xml.isStartElement() && xml.name() == "telemetry" )
+         {
+            a               = xml.attributes();
+            telemetry       = TelemetrySettings();
+            telemetry.given = true;
+            readNumber( a, "seed", telemetry.seed );
+            readNumber( a, "rpm_jitter", telemetry.rpm_jitter );
+            readNumber( a, "temperature_sd", telemetry.temperature_sd );
+            readNumber( a, "temperature_drift", telemetry.temperature_drift );
+         }
+
          else if ( xml.isStartElement()  &&  xml.name() == "usermesh" )
          {
             a     = xml.attributes();
@@ -1142,6 +1324,86 @@ int US_SimulationParameters::save_simparms( QString fname )
          US_SimulationParameters::SpeedProfile* spi = &ii;
 
          speedstepToXml( xml, spi );
+      }
+
+      // Written only when given, so files without them round-trip unchanged.
+      if ( intensity.given )
+      {
+         xml.writeStartElement( "intensity" );
+         xml.writeAttribute( "source_counts", exact( intensity.source_counts ) );
+         xml.writeAttribute( "profile", intensity.curved ? "curved" : "flat" );
+         xml.writeAttribute( "read_noise", exact( intensity.read_noise ) );
+         xml.writeAttribute( "shot_noise", exact( intensity.shot_noise ) );
+         xml.writeAttribute( "dark", exact( intensity.dark ) );
+         xml.writeEndElement();
+      }
+
+      if ( interference.given )
+      {
+         xml.writeStartElement( "interference" );
+         xml.writeAttribute( "start", exact( interference.start ) );
+         xml.writeAttribute( "points", exact( interference.points ) );
+         xml.writeAttribute( "resolution", exact( interference.resolution ) );
+         xml.writeAttribute( "scale", exact( interference.scale ) );
+         xml.writeAttribute( "random", exact( interference.random ) );
+         xml.writeAttribute( "offset", exact( interference.offset ) );
+         xml.writeAttribute( "structure", exact( interference.structure ) );
+         xml.writeAttribute( "jump_rate", exact( interference.jump_rate ) );
+         xml.writeAttribute( "step_fraction", exact( interference.step_fraction ) );
+         xml.writeAttribute( "meniscus_artifact", exact( interference.meniscus_artifact ) );
+         xml.writeEndElement();
+      }
+
+      if ( wavelength_scan.given )
+      {
+         xml.writeStartElement( "wavelength_scan" );
+         xml.writeAttribute( "position", exact( wavelength_scan.position ) );
+         xml.writeAttribute( "start", exact( wavelength_scan.start ) );
+         xml.writeAttribute( "end", exact( wavelength_scan.end ) );
+         xml.writeAttribute( "step", exact( wavelength_scan.step ) );
+         for ( auto it = wavelength_scan.spectrum.constBegin(); it != wavelength_scan.spectrum.constEnd(); ++it )
+         {
+            xml.writeStartElement( "point" );
+            xml.writeAttribute( "wavelength", exact( it.key() ) );
+            xml.writeAttribute( "extinction", exact( it.value() ) );
+            xml.writeEndElement();
+         }
+         xml.writeEndElement();
+      }
+
+      if ( schedule.given )
+      {
+         QStringList slot_list;
+         for ( double seconds : schedule.slot_seconds )
+         {
+            slot_list << exact( seconds );
+         }
+         xml.writeStartElement( "schedule" );
+         xml.writeAttribute( "slots", slot_list.join( "," ) );
+         xml.writeAttribute( "slot", exact( schedule.slot ) );
+         xml.writeAttribute( "wavelength_seconds", exact( schedule.wavelength_seconds ) );
+         xml.writeAttribute( "interval", exact( schedule.interval ) );
+         xml.writeEndElement();
+      }
+
+      if ( telemetry.given )
+      {
+         xml.writeStartElement( "telemetry" );
+         xml.writeAttribute( "seed", exact( telemetry.seed ) );
+         xml.writeAttribute( "rpm_jitter", exact( telemetry.rpm_jitter ) );
+         xml.writeAttribute( "temperature_sd", exact( telemetry.temperature_sd ) );
+         xml.writeAttribute( "temperature_drift", exact( telemetry.temperature_drift ) );
+         xml.writeEndElement();
+      }
+
+      if ( window.given )
+      {
+         xml.writeStartElement( "window" );
+         xml.writeAttribute( "start", exact( window.start ) );
+         xml.writeAttribute( "end", exact( window.end ) );
+         xml.writeAttribute( "resolution", exact( window.resolution ) );
+         xml.writeAttribute( "meniscus_artifact", exact( window.meniscus_artifact ) );
+         xml.writeEndElement();
       }
 
       xml.writeEndElement  ();   // params
@@ -1324,14 +1586,10 @@ int US_SimulationParameters::speedstepsFromDB( IUS_DB2* dbP, int expID,
 int US_SimulationParameters::speedstepToDB( IUS_DB2* dbP, int expID,
       SpeedProfile* spi )
 {
-   int dbg_level=US_Settings::us_debug();
-   DbgLv(1) << "SP:ssToDB: dbP expid spi" << dbP << expID << spi;
-   int sstepID    = -1;
-
-   if ( dbP == nullptr  ||  expID < 0  ||  spi == nullptr )
-   {
-      return sstepID;
-   }
+   int dbg_level = US_Settings::us_debug();
+   DbgLv( 1 ) << "SP:ssToDB: dbP expid spi" << dbP << expID << spi;
+   if ( dbP == NULL  ||  expID < 0  ||  spi == NULL )
+      return IUS_DB2::DBERROR;
 
    QString idExp = QString::number( expID );
    QStringList query;
@@ -1351,13 +1609,12 @@ int US_SimulationParameters::speedstepToDB( IUS_DB2* dbP, int expID,
          << QString::number( spi->set_speed )
          << QString::number( spi->avg_speed )
          << QString::number( spi->speed_stddev );
-   dbP->statusQuery( query );
-   sstepID    = dbP->lastInsertID();
-   DbgLv(1) << "SP:ssToDB: speedstep" << sstepID << dbP->lastError();
-   DbgLv(1) << "SP:ssToDB:  w2t" << spi->w2t_first << spi->w2t_last
-               << QString::number(spi->w2t_first) << QString::number(spi->w2t_last);
+   const int status = dbP->statusQuery( query );
+   DbgLv( 1 ) << "SP:ssToDB: speedstep status" << status << dbP->lastError();
+   DbgLv( 1 ) << "SP:ssToDB:  w2t" << spi->w2t_first << spi->w2t_last << QString::number( spi->w2t_first )
+              << QString::number( spi->w2t_last );
 
-   return sstepID;
+   return status;
 }
 
 // Pre-fetch a TimeState object from a pair of files, create the pointer
@@ -1365,13 +1622,58 @@ int US_SimulationParameters::speedstepToDB( IUS_DB2* dbP, int expID,
 //  speed profile vector implied.
 int US_SimulationParameters::simSpeedsFromTimeState( const QString tmst_fpath )
 {
-   tsobj            = new US_TimeState();        // Create TimeState
-   tsobj->open_read_data( tmst_fpath, true );    // Open with prefetch
-   ssProfFromTimeState( tsobj, sim_speed_prof ); // Create SSP vector
-   int dbg_level    = US_Settings::us_debug();
-   DbgLv(1) << "SP: ssFts: ispeed" << sim_speed_prof[0].rotorspeed
-               << "ssp count" << sim_speed_prof.count();
-   return sim_speed_prof.count();                // Return number steps
+   int                   dbg_level = US_Settings::us_debug();
+   // Load into locals, and set tsobj only once the timestate is complete:
+   //  never dereference or delete tsobj here, which a copy of these
+   //  parameters (or, wrongly, another thread) may still be using.
+   US_TimeState*         tstate    = new US_TimeState(); // Create TimeState
+   QVector<SimSpeedProf> ssprof;
+
+   if ( tstate->open_read_data( tmst_fpath, true ) != 0 ) // Open with prefetch
+   {                                                      // Unreadable timestate (data or definitions file):  no speed profile
+      DbgLv( 0 ) << "SP: ssFts: could not read time state" << tmst_fpath << tstate->last_error_message();
+      delete tstate;
+      tsobj = NULL;
+      sim_speed_prof.clear();
+      return -1;
+   }
+
+   if ( ssProfFromTimeState( tstate, ssprof ) < 0 ) // Create SSP vector
+   {
+      DbgLv( 0 ) << "SP: ssFts: time state lacks needed keys" << tmst_fpath;
+      delete tstate;
+      tsobj = NULL;
+      sim_speed_prof.clear();
+      return -1;
+   }
+
+   tsobj          = tstate;
+   sim_speed_prof = ssprof;
+   DbgLv( 1 ) << "SP: ssFts: ispeed" << ( sim_speed_prof.isEmpty() ? 0 : sim_speed_prof[0].rotorspeed ) << "ssp count"
+              << sim_speed_prof.count();
+   return sim_speed_prof.count(); // Return number steps
+}
+
+// Set the edit radii implied by a simulated cell geometry.
+// The only optical artifact in simulated data is the spike the simulators put
+// at the meniscus, so the fit range spans the rest of the column.
+void US_SimulationParameters::editRadiiFromCell( US_DataIO::EditValues& edits, double meniscus, double bottom, double resolution )
+{
+   // Start one grid step past the spike: a point between two readings would
+   // leave US_DataIO::index() to break the tie, and it picks the spike.
+   const double past_meniscus   = resolution;
+   const double baseline_offset = 0.0055; // cm past the meniscus
+   const double plateau_inset   = 0.3;    // cm before the bottom
+   const double standard_column = 1.4;    // cm; shorter columns scale the inset
+
+   double       fract = qMin( 1.0, ( bottom - meniscus ) / standard_column );
+
+   edits.meniscus   = meniscus;
+   edits.bottom     = bottom;
+   edits.rangeLeft  = meniscus + past_meniscus;
+   edits.rangeRight = bottom;
+   edits.baseline   = meniscus + baseline_offset;
+   edits.plateau    = bottom - plateau_inset * fract;
 }
 
 // Create a referenced simulation speed step profile from an opened
@@ -1407,11 +1709,10 @@ int US_SimulationParameters::ssProfFromTimeState( US_TimeState* tsobj,
       return -1; // Do not have needed keys
    }
 
-   // If debug_text so directs, change set_speed_resolution
-   //  and/or set_speed_low_rpm and/or speed_step_low_secs
-   QString dbgval   = US_Settings::debug_value( "SetSpeedReso" );
-   int ss_reso      = dbgval.isEmpty() ? DSS_RESO  : dbgval.toInt();
-   dbgval           = US_Settings::debug_value( "SetSpeedLowR" );
+   // If debug_text so directs, change set_speed_low_rpm
+   //  and/or speed_step_low_secs
+   double ss_reso   = US_Settings::speedResolution();
+   QString dbgval   = US_Settings::debug_value( "SetSpeedLowR" );
    int ss_lo_rpm    = dbgval.isEmpty() ? DSS_LO_RPM : dbgval.toInt();
    dbgval           = US_Settings::debug_value( "SpeedStepLowSec" );
    int ss_lo_sec    = dbgval.isEmpty() ? DSS_LO_SEC : dbgval.toInt();
@@ -1533,7 +1834,7 @@ if (tm_c<tm_cep || (tsx+5)>nrec || in_accel)
 
       if ( in_accel )
       {  // In acceleration, looking for its end
-         ss_c             = (int)qRound( rs_c / (double)ss_reso ) * ss_reso;
+         ss_c             = (int)( qRound( rs_c / ss_reso ) * ss_reso );
          if ( ss_c == ss_p  &&  cspeeds.contains( ss_c ) )
          {  // Found a constant speed:  out of acceleration
 DbgLv(1) << "Sim parms:ssProf: accel-end ss_p ss_c" << ss_p << ss_c
@@ -1578,7 +1879,7 @@ DbgLv(1) << "Sim parms:ssProf:  f_scan(p)" << tm_p;
 
       else
       {  // In constant speed, looking for its end
-         ss_c             = (int)qRound( rs_c / (double)ss_reso ) * ss_reso;
+         ss_c             = (int)( qRound( rs_c / ss_reso ) * ss_reso );
          if ( ss_c != ss_p  &&  !cspeeds.contains( ss_c ) )
          {  // Set speeds unequal:  back into acceleration
 DbgLv(1) << "Sim parms:ssProf: const-end ss_p ss_c" << ss_p << ss_c
@@ -1691,14 +1992,7 @@ int US_SimulationParameters::speedstepsFromSSprof()
    int kscan         = ( nstep > 0 ) ? speed_step[ 0 ].scans : 50;
    nstep             = nspstep;
    speed_step.resize( nstep );
-   int ss_reso       = 100;
-   // If debug_text so directs, change set_speed_resolution
-   QStringList dbgtxt = US_Settings::debug_text();
-   for ( int ii = 0; ii < dbgtxt.count(); ii++ )
-   {  // If debug text modifies ss_reso, apply it
-      if ( dbgtxt[ ii ].startsWith( "SetSpeedReso" ) )
-         ss_reso        = QString( dbgtxt[ ii ] ).section( "=", 1, 1 ).toInt();
-   }
+   double ss_reso    = US_Settings::speedResolution();
 
    // Create the new full speed step vector by copy from sim_speed_prof
    for ( int ss = 0; ss < nspstep; ss++ )
@@ -1760,7 +2054,7 @@ DbgLv(1) << "SP: ssFssp:  ssp:" << ipp->acceleration
       opp->scans             = kscan;
       opp->rotorspeed        = rspeed;
       opp->acceleration      = accel;
-      opp->set_speed         = (int)qRound( (double)rspeed / (double)ss_reso ) * ss_reso;
+      opp->set_speed         = (int)( qRound( (double)rspeed / ss_reso ) * ss_reso );
       opp->acceleration_flag = true;
 DbgLv(1) << "SP: ssFssp:   tf tl wf wl" << time_first << time_last << w2t_first << w2t_last;
 DbgLv(1) << "SP: ssFssp:   ss:" << opp->duration_minutes << opp->delay_minutes

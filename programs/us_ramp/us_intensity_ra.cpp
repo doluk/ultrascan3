@@ -41,7 +41,7 @@ US_IntensityRa::US_IntensityRa(
 
    QPushButton* pb_close = us_pushbutton( tr( "Close" ) );
    pb_close->setFixedWidth( 100 );
-   connect( pb_close, SIGNAL( clicked() ), SLOT( close() ) );
+   connect( pb_close, &QAbstractButton::clicked, this, &QWidget::close );
    buttons->insertStretch( 0, 10 );
    buttons->addWidget( pb_close );
 
@@ -68,8 +68,7 @@ US_IntensityRa::US_IntensityRa(
 
    int status = US_GuiUtil::save_plot( filename, data_plot );
    if ( status != 0 )
-      qDebug() << filename << "plot not saved";
-
+      qWarning() << filename << "plot not saved";
 }
 
 void US_IntensityRa::draw_plot( const QVector< double >& scanData,

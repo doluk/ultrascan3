@@ -16,6 +16,8 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    US_WidgetsDialog( nullptr, Qt::WindowFlags() ), expInfo( dataIn )
 {
    signal = signal_wanted;
+   currentLab        = 0;
+   currentInstrument = 0;
 
    setPalette( US_GuiSettings::frameColor() );
    setWindowTitle( tr( "Experiment Information" ) );
@@ -40,15 +42,15 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    QLabel* lb_label = us_label( tr( "Label:" ) );
    experiment->addWidget( lb_label, row++, 0, 1, 2 );
    le_label = us_lineedit();
-   connect( le_label, SIGNAL( editingFinished () ),
-                      SLOT  ( saveLabel       () ) );
+   connect( le_label, &QLineEdit::editingFinished,
+                      this, &US_ExperimentGuiRa::saveLabel );
    experiment->addWidget( le_label, row++, 0, 1, 2 );
 
    // Project
    QLabel* lb_project = us_label( tr( "Project:" ) );
    experiment->addWidget( lb_project, row, 0 );
    QPushButton* pb_project = us_pushbutton( tr( "Select Project" ) );
-   connect( pb_project, SIGNAL( clicked() ), SLOT( selectProject() ) );
+   connect( pb_project, &QAbstractButton::clicked, this, &US_ExperimentGuiRa::selectProject );
    pb_project->setEnabled( true );
    experiment->addWidget( pb_project, row++, 1 );
 
@@ -94,7 +96,7 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    hardware->addWidget( lb_hardware_banner, row++, 0, 1, 2 );
 
    QPushButton* pb_rotor = us_pushbutton( tr( "Select Lab / Rotor / Calibration" ) );
-   connect( pb_rotor, SIGNAL( clicked() ), SLOT( selectRotor() ) );
+   connect( pb_rotor, &QAbstractButton::clicked, this, &US_ExperimentGuiRa::selectRotor );
    pb_rotor->setEnabled( true );
    hardware->addWidget( pb_rotor, row++, 0, 1, 2 );
 
@@ -114,8 +116,8 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    QLabel* lb_instrument = us_label( tr( "Instrument:" ) );
    hardware->addWidget( lb_instrument, row, 0 );
    cb_instrument = new US_SelectBoxRa( this );
-   connect( cb_instrument, SIGNAL( activated        ( int ) ),
-                           SLOT  ( change_instrument( int ) ) );
+   connect( cb_instrument, qOverload< int >( &QComboBox::activated ),
+                           this, &US_ExperimentGuiRa::change_instrument );
    hardware->addWidget( cb_instrument, row++, 1 );
 
    // operatorID
@@ -137,15 +139,15 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    QHBoxLayout* buttons = new QHBoxLayout;
 
    QPushButton* pb_help = us_pushbutton( tr( "Help" ) );
-   connect( pb_help, SIGNAL( clicked() ), SLOT( help() ) );
+   connect( pb_help, &QAbstractButton::clicked, this, &US_ExperimentGuiRa::help );
    buttons->addWidget( pb_help );
 
    QPushButton* pb_cancel = us_pushbutton( tr( "Cancel" ) );
-   connect( pb_cancel, SIGNAL( clicked() ), SLOT( cancel() ) );
+   connect( pb_cancel, &QAbstractButton::clicked, this, &US_ExperimentGuiRa::cancel );
    buttons->addWidget( pb_cancel );
 
    pb_accept = us_pushbutton( tr( "Accept" ) );
-   connect( pb_accept, SIGNAL( clicked() ), SLOT( accept() ) );
+   connect( pb_accept, &QAbstractButton::clicked, this, &US_ExperimentGuiRa::accept );
    buttons->addWidget( pb_accept );
 
    // Now let's assemble the page
@@ -165,7 +167,7 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    if ( US_Settings::us_inv_level() > 2 )
    {
       QPushButton* pb_investigator = us_pushbutton( tr( "Select Investigator" ) );
-      connect( pb_investigator, SIGNAL( clicked() ), SLOT( selectInvestigator() ) );
+      connect( pb_investigator, &QAbstractButton::clicked, this, &US_ExperimentGuiRa::selectInvestigator );
       main->addWidget( pb_investigator, row, 0 );
    }
    else
@@ -179,8 +181,8 @@ US_ExperimentGuiRa::US_ExperimentGuiRa(
    main->addWidget( le_investigator, row++, 1 );
 
    disk_controls = new US_Disk_DB_Controls( select_db_disk );
-   connect( disk_controls, SIGNAL( changed       ( bool ) ),
-                           SLOT  ( source_changed( bool ) ) );
+   connect( disk_controls, &US_Disk_DB_Controls::changed,
+                           this, &US_ExperimentGuiRa::source_changed );
    main->addLayout( disk_controls, row++, 0, 1, 2 );
 
    main->addLayout( experiment, row, 0 );
@@ -221,6 +223,9 @@ void US_ExperimentGuiRa::reset( void )
 
    pb_accept       ->setEnabled( false );
 
+   // A rotor's lab, instruments and operators come from the lab list
+   pb_rotor->setEnabled( !labList.isEmpty() );
+
    // Update controls to represent selected experiment
    cb_instrument   ->setLogicalIndex( expInfo.instrumentID );
    cb_operator     ->setLogicalIndex( expInfo.operatorID   );
@@ -253,15 +258,27 @@ void US_ExperimentGuiRa::reset( void )
          US_Passwd pw;
          QString masterPW = pw.getPasswd();
          US_DB2 db( masterPW );
-         
-         int runIDStatus = IUS_DB2::NO_EXPERIMENT;
-         if ( db.lastErrno() == IUS_DB2::OK )
+
+         int       runIDStatus = db.lastErrno();
+         if ( runIDStatus == IUS_DB2::OK )
+         {
             runIDStatus = expInfo.checkRunID( &db );
-        
+         }
+
+         if ( runIDStatus != IUS_DB2::OK && runIDStatus != IUS_DB2::NOROWS )
+         {
+            // Whether the run is stored cannot be determined
+            QMessageBox::warning( this,
+                                  tr( "Database Problem" ),
+                                  tr( "Could not check whether run %1 is in the database:\n" ).arg( expInfo.runID ) +
+                                     db.lastError() );
+            return;
+         }
+
          if ( expInfo.expID > 0 )
             pb_accept       ->setEnabled( true );
-        
-         else if ( runIDStatus != IUS_DB2::OK )
+
+         else if ( runIDStatus == IUS_DB2::NOROWS )
          {
             // Then an investigator has been chosen, and 
             //  the current runID doesn't exist in the db
@@ -282,6 +299,12 @@ void US_ExperimentGuiRa::reset( void )
       // The label can't be empty either
       if ( expInfo.label.isEmpty() )
          pb_accept       ->setEnabled( false );
+
+      // Nor can the lab list, from the db or from disk
+      if ( labList.isEmpty() )
+      {
+         pb_accept->setEnabled( false );
+      }
    }
 
    else
@@ -322,12 +345,28 @@ bool US_ExperimentGuiRa::load( void )
    {
       US_Passwd pw;
       QString masterPW = pw.getPasswd();
-      US_DB2 db( masterPW );
-   
-      if ( db.lastErrno() == IUS_DB2::OK )
-         US_Rotor::readLabsDB( labList, &db );
+      US_DB2           db( masterPW );
 
-      if ( labList.size() > 0  &&  labList[ 0 ].instruments.size() == 0 )
+      // When the labs cannot be read, the dialog opens with an empty
+      //  lab list, Accept and rotor selection stay disabled in either
+      //  data source, and the user can only cancel
+      US_Rotor::Status labStatus = US_Rotor::NOT_FOUND;
+      if ( db.lastErrno() != IUS_DB2::OK )
+      {
+         connect_error( db.lastError() );
+      }
+      else
+      {
+         labStatus = US_Rotor::readLabsDB( labList, &db );
+      }
+
+      if ( labStatus != US_Rotor::ROTOR_OK && labStatus != US_Rotor::NOT_FOUND )
+      {
+         QMessageBox::warning(
+            this, tr( "Database Problem" ), tr( "Could not read the labs from the database:\n" ) + db.lastError() );
+      }
+
+      else if ( labList.size() > 0 && labList[0].instruments.size() == 0 )
       {  // If empty instrument table, warn and exit
          US_Rotor::Instrument instrument;
          US_Rotor::Operator   loperator;
@@ -412,8 +451,8 @@ void US_ExperimentGuiRa::selectInvestigator( void )
    US_Investigator* inv_dialog = new US_Investigator( true, expInfo.invID );
 
    connect( inv_dialog, 
-      SIGNAL( investigator_accepted( int ) ),
-      SLOT  ( assignInvestigator   ( int ) ) );
+      &US_Investigator::investigator_accepted,
+      this, &US_ExperimentGuiRa::assignInvestigator );
 
    inv_dialog->exec();
 }
@@ -490,15 +529,15 @@ void US_ExperimentGuiRa::selectProject( void )
    US_ProjectGui* projInfo = new US_ProjectGui( true, dbdisk, project );
 
    connect( projInfo, 
-      SIGNAL( updateProjectGuiSelection( US_Project& ) ),
-      SLOT  ( assignProject            ( US_Project& ) ) );
+      &US_ProjectGui::updateProjectGuiSelection,
+      this, &US_ExperimentGuiRa::assignProject );
 
    connect( projInfo, 
-      SIGNAL( cancelProjectGuiSelection( ) ),
-      SLOT  ( cancelProject            ( ) ) );
+      &US_ProjectGui::cancelProjectGuiSelection,
+      this, &US_ExperimentGuiRa::cancelProject );
 
-   connect( projInfo, SIGNAL( use_db        ( bool ) ),
-                      SLOT  ( update_disk_db( bool ) ) );
+   connect( projInfo, &US_ProjectGui::use_db,
+                      this, &US_ExperimentGuiRa::update_disk_db );
 
    projInfo->exec();
    delete projInfo;
@@ -552,6 +591,11 @@ void US_ExperimentGuiRa::setInstrumentList( void )
 qDebug() << "ExpG: setInstrL: IN labList size" << labList.size()
  << "currentLab" << currentLab;
    QList< listInfo > options;
+   if ( currentLab < 0 || currentLab >= labList.size() )
+   {
+      cb_instrument->clear();
+      return;
+   }
    QList< US_Rotor::Instrument > instruments = labList[ currentLab ].instruments;
 qDebug() << "ExpG: setInstrL:  instruments size" << instruments.size();
 
@@ -590,6 +634,12 @@ qDebug() << "ExpG: setInstrL:  ins ID Ser" << expInfo.instrumentID
 void US_ExperimentGuiRa::setOperatorList( void )
 {
    QList< listInfo > options;
+   if ( currentLab < 0 || currentLab >= labList.size() || currentInstrument < 0 ||
+        currentInstrument >= labList[currentLab].instruments.size() )
+   {
+      cb_operator->clear();
+      return;
+   }
    QList< US_Rotor::Instrument > instruments = labList[ currentLab ].instruments;
    QList< US_Rotor::Operator > operators = instruments[ currentInstrument ].operators;
 
@@ -676,14 +726,14 @@ void US_ExperimentGuiRa::selectRotor( void )
                                              dbdisk,
                                              rotor, calibration );
 
-   connect( rotorInfo, SIGNAL( RotorCalibrationSelected( US_Rotor::Rotor&, US_Rotor::RotorCalibration& ) ),
-                       SLOT  ( assignRotor             ( US_Rotor::Rotor&, US_Rotor::RotorCalibration& ) ) );
+   connect( rotorInfo, &US_RotorGui::RotorCalibrationSelected,
+                       this, &US_ExperimentGuiRa::assignRotor );
 
-   connect( rotorInfo, SIGNAL( RotorCalibrationCanceled( ) ),
-                       SLOT  ( cancelRotor             ( ) ) );
+   connect( rotorInfo, &US_RotorGui::RotorCalibrationCanceled,
+                       this, &US_ExperimentGuiRa::cancelRotor );
 
-   connect( rotorInfo, SIGNAL( use_db        ( bool ) ),
-                       SLOT  ( update_disk_db( bool ) ) );
+   connect( rotorInfo, &US_RotorGui::use_db,
+                       this, &US_ExperimentGuiRa::update_disk_db );
 
    rotorInfo->exec();
 }

@@ -1,0 +1,51 @@
+{
+  "$comment": [
+    "Pinned dependency artifacts shared by upstream and forks.",
+    "Archive targets specify repository, release_tag, asset, and sha256.",
+    "Container targets specify a full registry image path and digest.",
+    "release_tag at the top level selects the release for newly published archives.",
+    "Manual toolchain builds update only the targets they publish.",
+    "inputs_digest records each published target's build inputs; missing values require a rebuild.",
+    "Keep published artifacts available for older revisions and forks.",
+    "The vcpkg baseline remains in vcpkg.json."
+  ],
+  "release_tag": "toolchain",
+  "targets": {
+    "macos-arm64": {
+      "kind": "archive",
+      "asset": "us3-toolchain-macos-arm64-qt6-48942539788.1.tar.zst",
+      "sha256": "3d93df382b95870101eebd740fd6e11b56670aa57b34a4cd906dd90cfd5f23cc",
+      "repository": "ehb54/ultrascan3",
+      "release_tag": "toolchain",
+      "inputs_digest": "a880e648fdb9350c74b8c40c78d7a620ada65aad5b311d8c9c0083d7df7608ed"
+    },
+    "macos-x64": {
+      "kind": "archive",
+      "asset": "us3-toolchain-macos-x64-qt6-48942539788.1.tar.zst",
+      "sha256": "a7d44b0066345f18aae7686486fa56d1a2cdef875df536ee06744d8ea75c4c99",
+      "repository": "ehb54/ultrascan3",
+      "release_tag": "toolchain",
+      "inputs_digest": "0dd9b7feda02616cb68672ee0f29ff2d0fa6b46984ea194441ca9ffd702fdd52"
+    },
+    "windows-x64": {
+      "kind": "archive",
+      "asset": "us3-toolchain-windows-x64-qt6-48942539788.1.tar.zst",
+      "sha256": "f662f9a6be084e3a2ad557e01d3b1951a362b58b76310f783d8aade0b69487cc",
+      "repository": "ehb54/ultrascan3",
+      "release_tag": "toolchain",
+      "inputs_digest": "ed06cf8236447d1e12354a257bf7d26e1155f2b021d360764edc3d0cbff23d79"
+    },
+    "ubuntu2404-x64": {
+      "kind": "container",
+      "image": "ghcr.io/ehb54/us3-toolchain-ubuntu2404",
+      "digest": "sha256:9f31d5e15cd4c1c11735ea044987296ddcdfee002d7697e774cb99c1396b4907",
+      "inputs_digest": "392aa56a1fd3d1ff62fb911d76018aadcb19f0dc0987e06fb8cd422eebae4ca0"
+    },
+    "oraclelinux8-x64": {
+      "kind": "container",
+      "image": "ghcr.io/ehb54/us3-toolchain-oraclelinux8",
+      "digest": "sha256:aced2809b31f41ef8a97546389c1573b4ec27c749bd56dd699f78ce13b829d8d",
+      "inputs_digest": "3bdc43fc5ce5d143c36e2fde98a4f5d98919c6b179a88ba0dc641ddaea6e2276"
+    }
+  }
+}

@@ -1,74 +1,40 @@
 # us_fematch
 
-# Main program sources from us_fematch directory
+# Program sources from us_fematch directory, without us_fematch_main.cpp
 set(FEMATCH_SOURCES
-        us_fematch_main.cpp
         us_fematch.cpp
-        us_plot_control_fem.cpp
-        us_resplot_fem.cpp
         us_advanced_fem.cpp
         us_adv_dmgamc.cpp
         us_dmga_mc_stats.cpp
-        us_thread_worker.cpp
         )
 
 set(FEMATCH_HEADERS
         us_fematch.h
-        us_plot_control_fem.h
-        us_resplot_fem.h
         us_advanced_fem.h
         us_adv_dmgamc.h
         us_dmga_mc_stats.h
-        us_thread_worker.h
         )
 
-# Cross-directory sources as specified in .pro file
-set(CROSS_DIR_SOURCES
-        # us_autoflow_analysis
-        ../us_autoflow_analysis/us_autoflow_analysis.cpp
-
-        # us_fit_meniscus
-        ../us_fit_meniscus/us_fit_meniscus.cpp
-
-        # us_reporter_gmp
-        ../us_reporter_gmp/us_reporter_gmp.cpp
-
-        # us_analysis_profile
-        ../us_analysis_profile/us_analysis_profile.cpp
-        ../us_analysis_profile/us_anapro_utils.cpp
-
-        # us_ddist_combine
-        ../us_ddist_combine/us_ddist_combine.cpp
-        ../us_ddist_combine/us_select_rundd.cpp
-
-        # us_pseudo3d_combine
-        ../us_pseudo3d_combine/us_pseudo3d_combine.cpp
-        ../us_pseudo3d_combine/us_remove_distros.cpp
-
-        # us_mwl_species_fit
-        ../us_mwl_species_fit/us_mwl_species_fit.cpp
-        ../us_mwl_species_fit/us_mwl_sf_plot3d.cpp
-        ../us_mwl_species_fit/us_load_run_noise.cpp
-
-        # us_abde
-        ../us_abde/us_norm_profile.cpp
+# Everything but main(), which other programs use too, goes into us_programs_analysis.
+add_library(us_fematch_lib STATIC
+        ${FEMATCH_SOURCES}
+        ${FEMATCH_HEADERS}
         )
 
-# Cross-directory headers from .pro file
-set(CROSS_DIR_HEADERS
-        ../us_autoflow_analysis/us_autoflow_analysis.h
-        ../us_fit_meniscus/us_fit_meniscus.h
-        ../us_reporter_gmp/us_reporter_gmp.h
-        ../us_analysis_profile/us_analysis_profile.h
-        ../us_ddist_combine/us_ddist_combine.h
-        ../us_ddist_combine/us_select_rundd.h
-        ../us_pseudo3d_combine/us_pseudo3d_combine.h
-        ../us_pseudo3d_combine/us_remove_distros.h
-        ../us_mwl_species_fit/us_mwl_species_fit.h
-        ../us_mwl_species_fit/us_mwl_sf_plot3d.h
-        ../us_mwl_species_fit/us_load_run_noise.h
-        ../us_abde/us_norm_profile.h
+set_target_properties(us_fematch_lib PROPERTIES
+        AUTOMOC_MOC_OPTIONS "--no-notes"
         )
+
+target_include_directories(us_fematch_lib PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+
+target_link_libraries(us_fematch_lib PUBLIC
+        us_program_common
+        Qt::DataVisualization
+        )
+
+target_link_libraries(us_programs_analysis INTERFACE us_fematch_lib)
 
 # Find UI and resource files
 file(GLOB FEMATCH_FORMS "*.ui")
@@ -76,10 +42,7 @@ file(GLOB FEMATCH_RESOURCES "*.qrc")
 
 # Create the executable
 add_executable(us_fematch
-        ${FEMATCH_SOURCES}
-        ${FEMATCH_HEADERS}
-        ${CROSS_DIR_SOURCES}
-        ${CROSS_DIR_HEADERS}
+        us_fematch_main.cpp
         ${FEMATCH_FORMS}
         ${FEMATCH_RESOURCES}
         )
@@ -94,23 +57,10 @@ set_target_properties(us_fematch PROPERTIES
         AUTOMOC_MOC_OPTIONS "--no-notes"
         )
 
-# Include directories for all the cross-directory headers
-target_include_directories(us_fematch PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_autoflow_analysis
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_fit_meniscus
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_reporter_gmp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_analysis_profile
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_ddist_combine
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_pseudo3d_combine
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_mwl_species_fit
-        ${CMAKE_CURRENT_SOURCE_DIR}/../us_abde
-        )
-
 # Link libraries
 target_link_libraries(us_fematch PRIVATE
         us_program_common
-        Qt::DataVisualization
+        us_programs_analysis
         )
 
 # Install

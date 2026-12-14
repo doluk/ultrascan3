@@ -33,7 +33,8 @@ int US_Project::readFromDisk( QString& guid )
 
    QXmlStreamReader xml( &file );
 
-   clear();
+   // Leave the destination unchanged if parsing fails.
+   US_Project pr;
 
    while ( ! xml.atEnd() )
    {
@@ -44,25 +45,27 @@ int US_Project::readFromDisk( QString& guid )
          if ( xml.name() == "project" )
          {
             QXmlStreamAttributes a = xml.attributes();
-            projectID   = a.value( "id" ).toString().toInt();
-            projectGUID = a.value( "guid" ).toString();
-            lastUpdated = QFileInfo( filename ).lastModified().toUTC();
+            pr.projectID   = a.value( "id" ).toString().toInt();
+            pr.projectGUID = a.value( "guid" ).toString();
+            pr.lastUpdated = QFileInfo( filename ).lastModified().toUTC();
 
-            readProjectInfo( xml );
+            pr.readProjectInfo( xml );
          }
       }
    }
 
    file.close();
 
-   if ( xml.hasError() ) 
+   if ( xml.hasError() )
    {
       qDebug() << "Error: xml error: \n"
                << xml.errorString();
       return IUS_DB2::DBERROR;
    }
 
-   saveStatus = HD_ONLY;
+   pr.saveStatus = HD_ONLY;
+
+   *this = pr;
 
    return IUS_DB2::OK;
 }
@@ -143,10 +146,20 @@ void US_Project::readProjectInfo( QXmlStreamReader& xml )
 // Function to load a project from the db
 int US_Project::readFromDB  ( int projectID, IUS_DB2* db )
 {
+   if ( db == nullptr )
+   {
+      return IUS_DB2::NOT_CONNECTED;
+   }
+
    // Try to get project info
    QStringList q( "get_project_info" );
    q  << QString::number( projectID );
    db->query( q );
+   const int queryStatus = db->lastErrno();
+   if ( queryStatus != IUS_DB2::OK )
+   {
+      return queryStatus == IUS_DB2::NOROWS ? IUS_DB2::NO_PROJECT : queryStatus;
+   }
 
    if ( db->next() )
    {
@@ -169,7 +182,10 @@ int US_Project::readFromDB  ( int projectID, IUS_DB2* db )
    }
 
    else
-      return IUS_DB2::NO_PROJECT;
+   {
+      const int rowStatus = db->lastErrno();
+      return rowStatus == IUS_DB2::OK || rowStatus == IUS_DB2::NOROWS ? IUS_DB2::NO_PROJECT : rowStatus;
+   }
 
    saveStatus = DB_ONLY;
 
@@ -236,76 +252,7 @@ void US_Project::saveToDisk( void )
 // Function to save project information to db
 int US_Project::saveToDB( IUS_DB2* db )
 {
-   // Save it to disk too
-   saveToDisk();
-
-   // Check for GUID in database
-   projectID = 0;
-   QStringList q( "get_projectID_from_GUID" );
-   q << projectGUID;
-   db->query( q );
-
-   int db_status = db->lastErrno();
-   if ( db_status == IUS_DB2::OK )
-   {
-      // Edit existing project entry
-      db->next();
-      projectID = db->value( 0 ).toInt();
-      q.clear();
-      q  << "update_project2"
-         << QString::number( projectID )
-         << projectGUID
-         << goals
-         << molecules
-         << purity
-         << expense
-         << bufferComponents
-         << saltInformation
-         << AUC_questions
-         << expDesign
-         << notes
-         << projectDesc
-         << status;
-
-      db->statusQuery( q );
-   }
-
-   else if ( db_status == IUS_DB2::NOROWS )
-   {
-      // Create new project entry
-      q.clear();
-      q  << "new_project2"
-         << projectGUID
-         << goals
-         << molecules
-         << purity
-         << expense
-         << bufferComponents
-         << saltInformation
-         << AUC_questions
-         << expDesign
-         << notes
-         << projectDesc
-         << status
-         << QString::number( US_Settings::us_inv_ID() );
-
-
-      db->statusQuery( q );
-      projectID = db->lastInsertID();
-   }
-
-   else   // unspecified error
-   {
-      qDebug() << "MySQL error: " << db->lastError();
-      return db_status;
-   }
-
-   if ( projectID == 0 )        // double check
-      return IUS_DB2::NO_PROJECT;
-
-   saveStatus = BOTH;
-
-   return IUS_DB2::OK;
+   return saveToDB_auto( US_Settings::us_inv_ID(), db );
 }
 
 // Function to save project information to db
@@ -313,9 +260,14 @@ int US_Project::saveToDB_auto( int invID_passed, IUS_DB2* db )
 {
    // Save it to disk too
    saveToDisk();
+   // A previous DB save does not establish success for this write attempt.
+   if ( saveStatus == BOTH )
+   {
+      saveStatus = HD_ONLY;
+   }
 
    // Check for GUID in database
-   projectID = 0;
+   int         savedID = 0;
    QStringList q( "get_projectID_from_GUID" );
    q << projectGUID;
    db->query( q );
@@ -324,25 +276,26 @@ int US_Project::saveToDB_auto( int invID_passed, IUS_DB2* db )
    if ( db_status == IUS_DB2::OK )
    {
       // Edit existing project entry
-      db->next();
-      projectID = db->value( 0 ).toInt();
+      if ( !db->next() )
+      {
+         const int rowStatus = db->lastErrno();
+         return rowStatus == IUS_DB2::OK || rowStatus == IUS_DB2::NOROWS ? IUS_DB2::NO_PROJECT : rowStatus;
+      }
+      bool validID = false;
+      savedID      = db->value( 0 ).toInt( &validID );
+      if ( !validID || savedID <= 0 )
+      {
+         return IUS_DB2::NO_PROJECT;
+      }
       q.clear();
-      q  << "update_project2"
-         << QString::number( projectID )
-         << projectGUID
-         << goals
-         << molecules
-         << purity
-         << expense
-         << bufferComponents
-         << saltInformation
-         << AUC_questions
-         << expDesign
-         << notes
-         << projectDesc
-         << status;
+      q << "update_project2" << QString::number( savedID ) << projectGUID << goals << molecules << purity << expense
+        << bufferComponents << saltInformation << AUC_questions << expDesign << notes << projectDesc << status;
 
-      db->statusQuery( q );
+      const int writeStatus = db->statusQuery( q );
+      if ( writeStatus != IUS_DB2::OK )
+      {
+         return writeStatus;
+      }
    }
 
    else if ( db_status == IUS_DB2::NOROWS )
@@ -365,8 +318,12 @@ int US_Project::saveToDB_auto( int invID_passed, IUS_DB2* db )
 	 << QString::number( invID_passed ); //ALEXEY: passed invID, NOT the US_Settings ::us_inv_ID()
 
 
-      db->statusQuery( q );
-      projectID = db->lastInsertID();
+      const int writeStatus = db->statusQuery( q );
+      if ( writeStatus != IUS_DB2::OK )
+      {
+         return writeStatus;
+      }
+      savedID = db->lastInsertID();
    }
 
    else   // unspecified error
@@ -375,9 +332,12 @@ int US_Project::saveToDB_auto( int invID_passed, IUS_DB2* db )
       return db_status;
    }
 
-   if ( projectID == 0 )        // double check
+   if ( savedID <= 0 ) // double check
+   {
       return IUS_DB2::NO_PROJECT;
+   }
 
+   projectID  = savedID;
    saveStatus = BOTH;
 
    return IUS_DB2::OK;
@@ -405,38 +365,134 @@ void US_Project::deleteFromDisk( void )
 }
 
 // Function to delete a project from db
-void US_Project::deleteFromDB( IUS_DB2* db )
+int US_Project::deleteFromDB( IUS_DB2* db )
 {
-   QStringList q;
-   if ( projectID == 0 )
+   if ( db == nullptr )
    {
-      // Then probably user selected from disk but is trying to delete from db,
-      // so let's try to get the db projectID from the GUID
-      q.clear();
-      q << "get_projectID_from_GUID"
-        << projectGUID;
-      db->query( q );
-   
-      if ( db->next() )
-         projectID = db->value( 0 ).toInt();
+      return IUS_DB2::NOT_CONNECTED;
+   }
 
-    }
+   const int lookupStatus = lookupProjectID( db );
+   if ( lookupStatus != IUS_DB2::OK )
+   {
+      return lookupStatus;
+   }
 
    if ( projectID > 0 ) // otherwise it's not there to delete
    {
-      q.clear();
-      q << "delete_project"
-        << QString::number( projectID );
-   
-      int status = db->statusQuery( q );
-      if ( status != IUS_DB2::OK )
-         qDebug() << "MySQL error: " << db->lastError();
+      QStringList q;
+      q << "delete_project" << QString::number( projectID );
 
+      // Keep the project if it is in use or the delete failed
+      const int status = db->statusQuery( q );
+      if ( status != IUS_DB2::OK )
+      {
+         qDebug() << "MySQL error: " << db->lastError();
+         return status;
+      }
    }
 
    clear();
 
    saveStatus = ( saveStatus == BOTH ) ? HD_ONLY : NOT_SAVED;
+   return IUS_DB2::OK;
+}
+
+// Function to list the run IDs of the db experiments linked to the project
+int US_Project::linkedExperiments( IUS_DB2* db, QStringList& runIDs )
+{
+   runIDs.clear();
+
+   if ( db == nullptr )
+   {
+      return IUS_DB2::NOT_CONNECTED;
+   }
+
+   const int lookupStatus = lookupProjectID( db );
+   if ( lookupStatus != IUS_DB2::OK )
+   {
+      return lookupStatus;
+   }
+
+   if ( projectID <= 0 ) // not in the db, so nothing is linked to it
+   {
+      return IUS_DB2::OK;
+   }
+
+   QStringList q;
+   q << "get_project_experiments" << QString::number( projectID );
+   db->query( q );
+
+   // A db that predates get_project_experiments reports DBERROR here
+   const int status = db->lastErrno();
+   if ( status == IUS_DB2::NOROWS )
+   {
+      return IUS_DB2::OK;
+   }
+
+   if ( status != IUS_DB2::OK )
+   {
+      return status;
+   }
+
+   QStringList found;
+   while ( db->next() )
+   {
+      found << db->value( 1 ).toString();
+   }
+
+   // The status promised rows, so an empty list means the rows were lost
+   if ( found.isEmpty() )
+   {
+      const int rowStatus = db->lastErrno();
+      return rowStatus == IUS_DB2::OK || rowStatus == IUS_DB2::NOROWS ? IUS_DB2::DBERROR : rowStatus;
+   }
+
+   runIDs = found;
+   return IUS_DB2::OK;
+}
+
+// Function to get the db projectID from the GUID, if it is not known yet.
+//  Returns OK, with projectID still 0, when the project is not in the db
+int US_Project::lookupProjectID( IUS_DB2* db )
+{
+   if ( projectID != 0 )
+   {
+      return IUS_DB2::OK;
+   }
+
+   // Then probably user selected from disk but is working with the db,
+   // so let's try to get the db projectID from the GUID
+   QStringList q;
+   q << "get_projectID_from_GUID" << projectGUID;
+   db->query( q );
+
+   const int status = db->lastErrno();
+   if ( status == IUS_DB2::NOROWS )
+   {
+      return IUS_DB2::OK;
+   }
+
+   if ( status != IUS_DB2::OK )
+   {
+      return status;
+   }
+
+   if ( !db->next() )
+   {
+      const int rowStatus = db->lastErrno();
+      return rowStatus == IUS_DB2::OK || rowStatus == IUS_DB2::NOROWS ? IUS_DB2::NO_PROJECT : rowStatus;
+   }
+
+   bool      validID = false;
+   const int foundID = db->value( 0 ).toInt( &validID );
+   if ( !validID || foundID <= 0 )
+   {
+      return IUS_DB2::NO_PROJECT;
+   }
+
+   projectID = foundID;
+   return IUS_DB2::OK;
 }
 
 // Function to find the file name of a project on disk, if it exists

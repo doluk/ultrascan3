@@ -24,6 +24,27 @@ message(STATUS "UltraScan3 version: ${US3_VERSION_STRING}")
 message(STATUS "UltraScan3 description: ${US3_DESCRIPTION}")
 
 # =============================================================================
+# VERSION FILE CONSISTENCY CHECK
+# =============================================================================
+# The root VERSION file is a plain-text convenience copy of the version for
+# tooling/humans that don't want to parse us_defines.h. It is not generated
+# automatically -- it must be bumped by hand alongside US_Version -- but the
+# build fails fast if the two are ever allowed to drift apart.
+set(_us3_version_file "${CMAKE_SOURCE_DIR}/VERSION")
+if(EXISTS "${_us3_version_file}")
+    file(READ "${_us3_version_file}" _us3_version_file_content)
+    string(STRIP "${_us3_version_file_content}" _us3_version_file_content)
+    if(NOT _us3_version_file_content STREQUAL US3_VERSION_STRING)
+        message(FATAL_ERROR
+            "VERSION file (\"${_us3_version_file_content}\") does not match "
+            "US_Version in utils/us_defines.h (\"${US3_VERSION_STRING}\"). "
+            "Update VERSION to match before configuring.")
+    endif()
+else()
+    message(FATAL_ERROR "Root VERSION file not found at ${_us3_version_file}")
+endif()
+
+# =============================================================================
 # VERSION HEADER GENERATION
 # =============================================================================
 # Generate us/us_revision.h only when Git state changes (not on every build)
@@ -67,10 +88,14 @@ endif()
 # =============================================================================
 # CMAKE CONFIGURATION
 # =============================================================================
-if(USE_QT6)
-    set(CMAKE_CXX_STANDARD 17)
-else()
-    set(CMAKE_CXX_STANDARD 14)
+# Both Qt variants require C++17. Preserve explicit choices of newer standards
+# and use the same default with or without a configure preset.
+set(CMAKE_CXX_STANDARD 17 CACHE STRING "C++ standard (17 or newer)")
+if(CMAKE_CXX_STANDARD LESS 17 OR CMAKE_CXX_STANDARD EQUAL 98)
+    message(FATAL_ERROR
+        "UltraScan3 requires C++17 or newer for both Qt5 and Qt6. "
+        "Configure with -DCMAKE_CXX_STANDARD=17 or a newer standard "
+        "(requested: ${CMAKE_CXX_STANDARD}).")
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -172,6 +197,12 @@ option(US3_NO_DB "Build without database support (for supercomputer backends)" O
 option(US3_BUILD_PROGRAMS "Build application programs" ON)
 option(USE_QT6 "Use Qt6 instead of Qt5" OFF)
 option(BUILD_DOCUMENTATION "Build Sphinx documentation" ON)
+option(US3_BUILD_SOMO "Build the SOMO/US-SOMO hydrodynamics suite (us_somo)" OFF)
+set(US3_DEFAULT_DEBUG_TEXT "" CACHE STRING "Default debug_text entries baked into binaries (comma-separated, e.g. SimFloat=on,SimFloatNNLS=on)")
+
+if(NOT US3_DEFAULT_DEBUG_TEXT STREQUAL "")
+    message(STATUS "Default debug_text: ${US3_DEFAULT_DEBUG_TEXT}")
+endif()
 
 # High-level profile to make builds scriptable:
 #   APP  = desktop/user build (GUI + programs + DB)
@@ -212,6 +243,36 @@ if(US3_NO_DB)
     add_compile_definitions(NO_DB)
 endif()
 
+# =============================================================================
+# COVERAGE INSTRUMENTATION
+# =============================================================================
+# Instrument libraries and tests consistently; filter reports to production code.
+# Coverage measures execution only and enforces no threshold.
+option(US3_COVERAGE "Instrument the build for gcov line and branch coverage" OFF)
+
+if(US3_COVERAGE)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR
+                "US3_COVERAGE requires GCC or Clang; got ${CMAKE_CXX_COMPILER_ID}")
+    endif()
+
+    if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        message(WARNING
+                "US3_COVERAGE is intended for a Debug build; "
+                "optimized builds attribute lines unreliably")
+    endif()
+
+    # Disable optimization for accurate line attribution.
+    # Record absolute source paths on GCC for reports run from any directory.
+    add_compile_options(--coverage -O0 -g)
+    add_link_options(--coverage)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(-fprofile-abs-path)
+    endif()
+
+    message(STATUS "Coverage instrumentation enabled (US3_COVERAGE=ON)")
+endif()
+
 # Platform-specific definitions
 if(UNIX AND NOT APPLE)
     add_compile_definitions(LINUX PLATFORM="intel" TITLE="Intel")
@@ -235,6 +296,20 @@ include(${CMAKE_SOURCE_DIR}/admin/cmake/platform-config.cmake)
 if(UNIX AND NOT APPLE)
     # Linux: prefer system Qt5
     list(APPEND CMAKE_PREFIX_PATH "/usr/lib/x86_64-linux-gnu/cmake")
+endif()
+
+# Find OpenGL before Qt. Qt's WrapOpenGL reuses the cached result, so this
+# search decides which OpenGL every target links. On macOS, prefer frameworks
+# to get Apple's OpenGL.framework (which includes GLU); with frameworks last,
+# a Mac with XQuartz resolves /usr/X11R6/lib/libGL and the package then
+# depends on XQuartz.
+if(APPLE)
+    set(_save_find_framework ${CMAKE_FIND_FRAMEWORK})
+    set(CMAKE_FIND_FRAMEWORK FIRST)
+endif()
+find_package(OpenGL REQUIRED)
+if(APPLE)
+    set(CMAKE_FIND_FRAMEWORK ${_save_find_framework})
 endif()
 
 # Find Qt
@@ -590,18 +665,6 @@ if(BUILD_TESTING)
     endif()
 endif()
 
-# Find OpenGL
-# On macOS, temporarily prefer frameworks so we get Apple's native
-# OpenGL.framework (which includes GLU)
-if(APPLE)
-    set(_save_find_framework ${CMAKE_FIND_FRAMEWORK})
-    set(CMAKE_FIND_FRAMEWORK FIRST)
-endif()
-find_package(OpenGL REQUIRED)
-if(APPLE)
-    set(CMAKE_FIND_FRAMEWORK ${_save_find_framework})
-endif()
-
 # Find OpenSSL
 find_package(OpenSSL REQUIRED)
 
@@ -781,7 +844,10 @@ if(NOT US3_NO_DB)
 endif()
 
 # Platform-specific libraries
-if(UNIX AND NOT APPLE)
+# GLU/X11 are display libraries only needed by the GUI (gui/, programs/us_*).
+# HPC is headless (US3_PROFILE=HPC builds only us_mpi_analysis, no GUI), so
+# don't require them there -- a bare HPC-only host may not have them installed.
+if(UNIX AND NOT APPLE AND NOT US3_PROFILE STREQUAL "HPC")
     find_library(GLU_LIBRARY GLU REQUIRED)
     find_package(X11 REQUIRED)
 elseif(WIN32)
@@ -897,6 +963,12 @@ else ()
     message(STATUS "qhelpgenerator not found - Qt help files will not be built")
 endif ()
 
+if(APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
+    find_program(CMAKE_OTOOL NAMES otool REQUIRED)
+    find_program(CMAKE_INSTALL_NAME_TOOL NAMES install_name_tool REQUIRED)
+    find_program(US3_CODESIGN_EXECUTABLE NAMES codesign REQUIRED)
+endif()
+
 if(BUILD_DOCUMENTATION AND NOT US3_PROFILE STREQUAL "HPC")
     add_subdirectory(doc/manual)
 endif()
@@ -909,11 +981,31 @@ endif()
 # HPC: only us_mpi_analysis (NO_DB, no GUI)
 if(US3_BUILD_PROGRAMS)
     add_subdirectory(programs)
+elseif(BUILD_TESTING AND NOT US3_NO_DB)
+    # TEST: these command-line tools need only Utils, so build them for their
+    # CLI tests.
+    add_subdirectory(programs/us_sim_inputs_gen)
+    add_subdirectory(programs/us_import_run)
+endif()
+
+if(US3_BUILD_PROGRAMS AND NOT US3_NO_DB)
+    include(${CMAKE_SOURCE_DIR}/admin/cmake/packaging/AppPackage.cmake)
+    us3_configure_app_package()
 endif()
 
 if(BUILD_TESTING)
     add_compile_definitions(US3_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     add_subdirectory(test)
+endif()
+
+# IDE launches need the plugins from the same Qt configuration as the linked
+# libraries. Derive this from the imported plugin target rather than assuming
+# that every installation has debug/ or uses the same Qt5/Qt6 directory layout.
+if(WIN32 AND TARGET ${QT_VERSION_BASE}::QWindowsIntegrationPlugin)
+    file(GENERATE
+        OUTPUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<$<BOOL:${CMAKE_CONFIGURATION_TYPES}>:$<CONFIG>/>qt.conf"
+        CONTENT "[Paths]\nPlugins = $<TARGET_FILE_DIR:${QT_VERSION_BASE}::QWindowsIntegrationPlugin>/..\n"
+    )
 endif()
 
 # =============================================================================
@@ -942,8 +1034,28 @@ endif()
 # =============================================================================
 # SoMo BUILD (CMake native)
 # =============================================================================
-# build has errors
-# add_subdirectory(us_somo)
+# Opt-in via -DUS3_BUILD_SOMO=ON, with the APP profile or none (the root presets
+# set none). SOMO is a Qt-GUI suite (needs Qt + Multimedia + Qwt), so it is
+# incompatible with the headless HPC profile, and the TEST profile, which builds
+# UltraScan's tests, has no use for it. It vendors its own utils fork and is
+# otherwise self-contained; the forwarder us_somo/CMakeLists.txt delegates to
+# us_somo/develop. Requires an APP feature that provides
+# qt5-multimedia/qtmultimedia + qwt (qt5-app / qt6-app).
+# SOMO has never been compiled with MSVC (on Windows it builds with MinGW, as
+# qmake builds it for the packages), so under MSVC it is skipped with a
+# warning rather than failing the UltraScan build, until
+# ehb54/ultrascan-tickets#1131 lands.
+if(US3_BUILD_SOMO AND (US3_PROFILE STREQUAL "APP" OR US3_PROFILE STREQUAL ""))
+    if(MSVC)
+        message(WARNING "SOMO does not build with MSVC yet (ehb54/ultrascan-tickets#1131), "
+                        "so it is skipped. Build it with MinGW (MSYS2), or configure "
+                        "without -DUS3_BUILD_SOMO=ON.")
+    else()
+        add_subdirectory(us_somo)
+    endif()
+elseif(US3_BUILD_SOMO)
+    message(STATUS "SOMO: not built with the ${US3_PROFILE} profile, only with APP or none")
+endif()
 
 # =============================================================================
 # macOS DEPLOYMENT (folder-based layout)
@@ -975,6 +1087,12 @@ if(APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
         set(_VCPKG_TOOLS_STA5 "")
     endif()
 
+    # Rediscover the installed tool when the cache points at our previous copy.
+    # Otherwise reconfigure compares the wrapper against itself and misses Qt updates.
+    if(MACDEPLOYQT_EXECUTABLE STREQUAL "${CMAKE_BINARY_DIR}/tools/macdeployqt-dyn/macdeployqt")
+        unset(MACDEPLOYQT_EXECUTABLE CACHE)
+        unset(MACDEPLOYQT_EXECUTABLE)
+    endif()
     find_program(MACDEPLOYQT_EXECUTABLE macdeployqt
         HINTS
             # vcpkg dynamic triplet (unlikely to have it, but try first)
@@ -1063,6 +1181,23 @@ if(APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
         # HostPrefix is intentionally omitted so no search redirects to arm64-osx/.
         get_filename_component(_DYN_TRIPLET_ROOT
             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}" ABSOLUTE)
+        # qt.conf controls Qt's deployment searches, but dyld must load Qt before
+        # the tool can read it. Moving the binary breaks its loader-relative RPATH.
+        # Repair only our build-tree copy, including copies from earlier configures.
+        execute_process(COMMAND "${CMAKE_OTOOL}" -l "${_MACDEPLOYQT_DYN_PATH}"
+            OUTPUT_VARIABLE _macdeployqt_load_commands
+            COMMAND_ERROR_IS_FATAL ANY)
+        string(FIND "${_macdeployqt_load_commands}"
+            "path ${_DYN_TRIPLET_ROOT}/lib (offset " _macdeployqt_rpath_pos)
+        if(_macdeployqt_rpath_pos EQUAL -1)
+            execute_process(COMMAND "${CMAKE_INSTALL_NAME_TOOL}"
+                -add_rpath "${_DYN_TRIPLET_ROOT}/lib" "${_MACDEPLOYQT_DYN_PATH}"
+                COMMAND_ERROR_IS_FATAL ANY)
+            # Modifying Mach-O load commands invalidates its signature on ARM64.
+            execute_process(COMMAND "${US3_CODESIGN_EXECUTABLE}" --force --sign -
+                "${_MACDEPLOYQT_DYN_PATH}"
+                COMMAND_ERROR_IS_FATAL ANY)
+        endif()
         file(WRITE "${_DYN_QT_CONF}"
             "# Auto-generated by UltraScan3 CMakeLists.txt (Option A)\n"
             "# Points macdeployqt at the dynamic triplet: ${_DYN_TRIPLET_ROOT}\n"
@@ -1173,14 +1308,6 @@ if(APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
 
     # Create deploy_macos target — builds the folder tree in _stage/UltraScan3/
     if(MACDEPLOYQT_EXECUTABLE AND TARGET us)
-        # Core deps only — optional targets (us3_somo, us3_config, us_admin, us_saxs_cmds_t)
-        # are NOT listed here; they are staged opportunistically by MacDeploy.cmake
-        # if their output dirs exist, but we don't hard-depend on them.
-        set(_deploy_macos_deps us)
-        if(TARGET documentation)
-            list(APPEND _deploy_macos_deps documentation)
-        endif()
-
         add_custom_target(deploy_macos
             COMMAND ${CMAKE_COMMAND} -E remove_directory "${US3_STAGE_DIR}"
             COMMAND ${CMAKE_COMMAND}
@@ -1188,6 +1315,7 @@ if(APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
                 -DMACDEPLOYQT=${MACDEPLOYQT_EXECUTABLE}
                 -DASSISTANT_APP=${ASSISTANT_APP_PATH}
                 -DQCH_DIR=${CMAKE_BINARY_DIR}/bin
+                -DAPP_PROGRAM_MANIFEST=${US3_APP_MANIFEST}
                 -DBIN_DIR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
                 -DLIB_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
                 -DETC_SOURCE_DIR=${CMAKE_SOURCE_DIR}/etc
@@ -1195,12 +1323,13 @@ if(APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
                 -DSOMO_BIN_DIR=${CMAKE_SOURCE_DIR}/bin
                 -DSOMO_LIB_DIR=${CMAKE_SOURCE_DIR}/lib
                 -DLICENSE_FILE=${CMAKE_SOURCE_DIR}/LICENSE.txt
+                -DVERSION_FILE=${CMAKE_SOURCE_DIR}/VERSION
                 -DVCPKG_LIB_DIR=${_VCPKG_LIB_DIR}
                 -DVCPKG_PLUGIN_DIR=${_VCPKG_PLUGIN_DIR}
                 -DVCPKG_PLUGIN_DIR_STA=${_VCPKG_PLUGIN_DIR_STA}
                 -DVCPKG_QT6_PLUGIN_DIR=${_VCPKG_QT6_PLUGIN_DIR}
                 -P ${CMAKE_SOURCE_DIR}/admin/cmake/packaging/macos/MacDeploy.cmake
-            DEPENDS ${_deploy_macos_deps}
+            DEPENDS us3_app_package_inputs
             COMMENT "Staging macOS folder-based deployment into ${US3_STAGE_DIR}"
             VERBATIM
         )
@@ -1373,16 +1502,19 @@ if(WIN32 AND US3_BUILD_PROGRAMS)
     endif()
 
     # -------------------------------------------------------------------------
-    # Derive vcpkg plugin dir for WinDeploy safety-net searches
+    # Derive vcpkg runtime and plugin dirs for Windows deployment.
     # -------------------------------------------------------------------------
     set(_WIN_VCPKG_PLUGIN_DIR "")
+    set(_WIN_VCPKG_BIN_DIR "")
     if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+        set(_WIN_VCPKG_BIN_DIR "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
         set(_WIN_VCPKG_PLUGIN_DIR "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/plugins")
         if(NOT EXISTS "${_WIN_VCPKG_PLUGIN_DIR}" AND DEFINED _WIN_STATIC_TRIPLET)
             set(_WIN_VCPKG_PLUGIN_DIR "${VCPKG_INSTALLED_DIR}/${_WIN_STATIC_TRIPLET}/plugins")
         endif()
     endif()
     message(STATUS "vcpkg plugin dir (Windows): ${_WIN_VCPKG_PLUGIN_DIR}")
+    message(STATUS "vcpkg runtime dir (Windows): ${_WIN_VCPKG_BIN_DIR}")
 
     # -------------------------------------------------------------------------
     # Copy MariaDB auth plugins into the dev-build plugins/ dir (Windows)
@@ -1435,14 +1567,6 @@ if(WIN32 AND US3_BUILD_PROGRAMS)
     # so all DLLs land in the same tree that CPack will package.
     # -------------------------------------------------------------------------
     if(WINDEPLOYQT_EXECUTABLE AND TARGET us)
-        # Only depend on 'documentation' if Sphinx was found and the target
-        # actually exists. doc/manual/CMakeLists.txt does an early return()
-        # when sphinx-build is not installed, leaving no documentation target.
-        set(_deploy_windows_deps us)
-        if(TARGET documentation)
-            list(APPEND _deploy_windows_deps documentation)
-        endif()
-
         add_custom_target(deploy_windows
             COMMAND ${CMAKE_COMMAND} -E remove_directory "${US3_WIN_STAGE_DIR}"
             COMMAND ${CMAKE_COMMAND}
@@ -1450,6 +1574,7 @@ if(WIN32 AND US3_BUILD_PROGRAMS)
                 -DWINDEPLOYQT=${WINDEPLOYQT_EXECUTABLE}
                 -DASSISTANT_EXE=${ASSISTANT_EXECUTABLE}
                 -DQCH_DIR=${CMAKE_BINARY_DIR}/bin
+                -DAPP_PROGRAM_MANIFEST=${US3_APP_MANIFEST}
                 -DBIN_DIR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
                 -DLIB_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
                 -DETC_SOURCE_DIR=${CMAKE_SOURCE_DIR}/etc
@@ -1457,9 +1582,11 @@ if(WIN32 AND US3_BUILD_PROGRAMS)
                 -DSOMO_BIN_DIR=${CMAKE_SOURCE_DIR}/bin
                 -DSOMO_LIB_DIR=${CMAKE_SOURCE_DIR}/lib
                 -DLICENSE_FILE=${CMAKE_SOURCE_DIR}/LICENSE.txt
+                -DVERSION_FILE=${CMAKE_SOURCE_DIR}/VERSION
                 -DVCPKG_PLUGIN_DIR=${_WIN_VCPKG_PLUGIN_DIR}
+                -DVCPKG_BIN_DIR=${_WIN_VCPKG_BIN_DIR}
                 -P ${CMAKE_SOURCE_DIR}/admin/cmake/packaging/windows/WinDeploy.cmake
-            DEPENDS ${_deploy_windows_deps}
+            DEPENDS us3_app_package_inputs
             COMMENT "Staging Windows deployment into ${US3_WIN_STAGE_DIR}"
             VERBATIM
         )
@@ -1581,11 +1708,31 @@ if(UNIX AND NOT APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
     message(STATUS "  Qt6: ${_LNX_VCPKG_TOOLS_QT6}")
     message(STATUS "  Qt5: ${_LNX_VCPKG_TOOLS_QT5}")
 
+    # The binary and plugin directories of the Qt this build links. A distro
+    # Qt keeps Assistant there; its /usr/bin/assistant is a qtchooser link.
+    set(_lnx_qt_bin_dir "")
+    set(_lnx_qt_plugin_dir "")
+    if(QT6_INSTALL_PREFIX AND QT6_INSTALL_BINS AND QT6_INSTALL_PLUGINS)
+        set(_lnx_qt_bin_dir "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}")
+        set(_lnx_qt_plugin_dir "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS}")
+    elseif(TARGET Qt5::qmake)
+        get_target_property(_lnx_qt5_qmake Qt5::qmake IMPORTED_LOCATION)
+        execute_process(COMMAND "${_lnx_qt5_qmake}" -query QT_INSTALL_BINS
+            OUTPUT_VARIABLE _lnx_qt_bin_dir
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        execute_process(COMMAND "${_lnx_qt5_qmake}" -query QT_INSTALL_PLUGINS
+            OUTPUT_VARIABLE _lnx_qt_plugin_dir
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+    endif()
+
     find_program(_LNX_ASSISTANT_EXE assistant
         HINTS
             "${_LNX_VCPKG_TOOLS_QT6}"
             "${_LNX_VCPKG_TOOLS_QT5}"
             "${_LNX_VCPKG_TOOLS_QT5B}"
+            "${_lnx_qt_bin_dir}"
             "${Qt6_DIR}/../../../bin"
             "${Qt5_DIR}/../../../bin"
             "$ENV{QTDIR}/bin"
@@ -1622,6 +1769,13 @@ if(UNIX AND NOT APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
     message(STATUS "vcpkg lib dir (Linux):        ${_LNX_VCPKG_LIB_DIR}")
     message(STATUS "vcpkg plugin dir (Linux):     ${_LNX_VCPKG_PLUGIN_DIR}")
     message(STATUS "vcpkg Qt6 plugin dir (Linux): ${_LNX_VCPKG_QT6_PLUGIN_DIR}")
+
+    # The plugins of the Qt this build links, staged when Qt is not from vcpkg.
+    set(_LNX_QT_PLUGIN_DIR "")
+    if(_lnx_qt_plugin_dir AND IS_DIRECTORY "${_lnx_qt_plugin_dir}")
+        set(_LNX_QT_PLUGIN_DIR "${_lnx_qt_plugin_dir}")
+    endif()
+    message(STATUS "Qt plugin dir (Linux):        ${_LNX_QT_PLUGIN_DIR}")
 
     # -------------------------------------------------------------------------
     # Copy assistant into the dev-build bin/ so us_helpdaemon can find it.
@@ -1710,16 +1864,14 @@ if(UNIX AND NOT APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
     # -------------------------------------------------------------------------
     # deploy_linux target
     # -------------------------------------------------------------------------
-    if(TARGET us)
-        set(_deploy_linux_deps us)
-        if(TARGET documentation)
-            list(APPEND _deploy_linux_deps documentation)
-        endif()
+    include(${CMAKE_SOURCE_DIR}/admin/cmake/packaging/linux/LinuxPackageName.cmake)
 
+    if(TARGET us)
         add_custom_target(deploy_linux
             COMMAND ${CMAKE_COMMAND} -E remove_directory "${US3_LNX_STAGE_DIR}"
             COMMAND ${CMAKE_COMMAND}
                 -DSTAGE_DIR=${US3_LNX_STAGE_DIR}
+                -DAPP_PROGRAM_MANIFEST=${US3_APP_MANIFEST}
                 -DBIN_DIR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
                 -DLIB_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
                 -DETC_SOURCE_DIR=${CMAKE_SOURCE_DIR}/etc
@@ -1727,14 +1879,17 @@ if(UNIX AND NOT APPLE AND US3_BUILD_PROGRAMS AND NOT US3_PROFILE STREQUAL "HPC")
                 -DSOMO_BIN_DIR=${CMAKE_SOURCE_DIR}/bin
                 -DSOMO_LIB_DIR=${CMAKE_SOURCE_DIR}/lib
                 -DLICENSE_FILE=${CMAKE_SOURCE_DIR}/LICENSE.txt
+                -DVERSION_FILE=${CMAKE_SOURCE_DIR}/VERSION
                 -DQCH_DIR=${CMAKE_BINARY_DIR}/bin
                 -DASSISTANT_EXE=${_LNX_ASSISTANT_EXE}
                 -DVCPKG_LIB_DIR=${_LNX_VCPKG_LIB_DIR}
                 -DVCPKG_PLUGIN_DIR=${_LNX_VCPKG_PLUGIN_DIR}
                 -DVCPKG_QT6_PLUGIN_DIR=${_LNX_VCPKG_QT6_PLUGIN_DIR}
+                -DQT_PLUGIN_DIR=${_LNX_QT_PLUGIN_DIR}
                 -DUS3_VERSION_STRING=${US3_VERSION_STRING}
+                -DUS3_LINUX_ARCHIVE_NAME=${US3_LINUX_ARCHIVE_NAME}
                 -P ${CMAKE_SOURCE_DIR}/admin/cmake/packaging/linux/LinuxDeploy.cmake
-            DEPENDS ${_deploy_linux_deps}
+            DEPENDS us3_app_package_inputs
             COMMENT "Staging Linux deployment into ${US3_LNX_STAGE_DIR}"
             VERBATIM
         )
@@ -1848,6 +2003,7 @@ if(UNIX AND NOT APPLE AND US3_PROFILE STREQUAL "HPC")
             -DBIN_DIR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
             -DLIB_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
             -DLICENSE_FILE=${CMAKE_SOURCE_DIR}/LICENSE.txt
+            -DVERSION_FILE=${CMAKE_SOURCE_DIR}/VERSION
             -DVCPKG_LIB_DIR=${_HPC_VCPKG_LIB_DIR}
             -DUS3_VERSION_STRING=${US3_VERSION_STRING}
             -P ${CMAKE_SOURCE_DIR}/admin/cmake/packaging/linux/LinuxHpcDeploy.cmake
@@ -1922,6 +2078,7 @@ if(APPLE AND US3_PROFILE STREQUAL "HPC")
             -DBIN_DIR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
             -DLIB_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
             -DLICENSE_FILE=${CMAKE_SOURCE_DIR}/LICENSE.txt
+            -DVERSION_FILE=${CMAKE_SOURCE_DIR}/VERSION
             -DVCPKG_LIB_DIR=${_MAC_HPC_VCPKG_LIB_DIR}
             -DUS3_VERSION_STRING=${US3_VERSION_STRING}
             -P ${CMAKE_SOURCE_DIR}/admin/cmake/packaging/macos/MacHpcDeploy.cmake

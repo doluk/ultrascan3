@@ -1,11 +1,42 @@
 //! \file us_settings.cpp
 #include "us_settings.h"
+#include "us_debug_text.h"
 #include "us_defines.h"
+
+#include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QLibraryInfo>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QtNumeric>
+
+QSettings::Format US_SettingsStore::format( void )
+{
+   static const QSettings::Format resolved = []
+   {
+      const QString root = qEnvironmentVariable( "US3_SETTINGS_ROOT" );
+
+      if ( root.isEmpty() )
+         return QSettings::NativeFormat;
+
+      // INI files support setPath on every platform.
+      QSettings::setPath( QSettings::IniFormat, QSettings::UserScope, root );
+      return QSettings::IniFormat;
+   }();
+
+   return resolved;
+}
+
+US_SettingsStore::US_SettingsStore( void )
+   : QSettings( format(), QSettings::UserScope, US3, "UltraScan" )
+{
+}
 
 // Programs
 QString US_Settings::browser( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   QString   value = settings.value( "browser", "" ).toString();
 
 #if defined( Q_OS_MAC ) || defined( Q_OS_WIN )
@@ -22,7 +53,7 @@ QString US_Settings::browser( void )
 
 void US_Settings::set_browser( const QString& browser )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   settings.setValue( "browser", browser );
 }
 
@@ -31,14 +62,14 @@ void US_Settings::set_browser( const QString& browser )
 // Work base directory (where archive,results,reports,etc hang)
 QString US_Settings::workBaseDir( void )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    return settings.value( "workBaseDir",
                           QDir::homePath() + "/ultrascan" ).toString();
 }
 
 void US_Settings::set_workBaseDir( const QString& dir )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( dir ==  QDir::homePath() + "/ultrascan" )
     settings.remove( "workBaseDir" );
   else
@@ -48,13 +79,13 @@ void US_Settings::set_workBaseDir( const QString& dir )
 // importDir
 QString US_Settings::importDir( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "importDir", workBaseDir() + "/imports" ).toString();
 }
 
 void US_Settings::set_importDir( const QString& dir )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( dir == workBaseDir() + "/imports" )
     settings.remove( "importDir" );
   else
@@ -64,13 +95,13 @@ void US_Settings::set_importDir( const QString& dir )
 // tmpDir
 QString US_Settings::tmpDir( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "tmpDir", workBaseDir() + "/tmp" ).toString();
 }
 
 void US_Settings::set_tmpDir( const QString& dir )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( dir == workBaseDir() + "/tmp" )
     settings.remove( "tmpDir" );
   else
@@ -110,6 +141,11 @@ QString US_Settings::etcDir( void )
 // Base to application directory
 QString US_Settings::appBaseDir( void )
 {
+   if ( !QCoreApplication::instance() )
+   {
+      return QString();
+   }
+
    QString base = qApp->applicationDirPath().remove( QRegularExpression( "/bin$" ) );
 
    if ( base.contains( ".app/Contents" ) )
@@ -123,59 +159,217 @@ QString US_Settings::appBaseDir( void )
    return base;
 }
 
+// Executable names for Qt Assistant within a directory, in preference order
+QStringList US_Settings::assistantNames( void )
+{
+#if defined( Q_OS_MAC )
+   return { "Assistant.app/Contents/MacOS/Assistant", "assistant" };
+#elif defined( Q_OS_WIN )
+   return { "assistant.exe" };
+#else
+   return { "assistant" };
+#endif
+}
+
+// Directories of the linked Qt installation that may hold Assistant
+QStringList US_Settings::assistantQtDirs( void )
+{
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 0, 0 )
+   const QString prefix = QLibraryInfo::path( QLibraryInfo::PrefixPath );
+   QStringList   dirs   = { QLibraryInfo::path( QLibraryInfo::BinariesPath ),
+                            QLibraryInfo::path( QLibraryInfo::LibraryExecutablesPath ) };
+
+   // vcpkg installs Qt 6 tools under the prefix's tools/Qt6/bin.
+   if ( !prefix.isEmpty() )
+   {
+      dirs << prefix + "/tools/Qt6/bin";
+   }
+#else
+   QStringList dirs = { QLibraryInfo::location( QLibraryInfo::BinariesPath ),
+                        QLibraryInfo::location( QLibraryInfo::LibraryExecutablesPath ) };
+#endif
+
+   // A deployed tree's qt.conf gives paths such as bin/bin that do not
+   // exist; only directories that exist are searched or reported.
+   QStringList unique;
+
+   for ( const QString& dir : dirs )
+   {
+      const QString clean = QDir::cleanPath( dir );
+
+      if ( !dir.isEmpty() && QFileInfo( clean ).isDir() && !unique.contains( clean ) )
+      {
+         unique << clean;
+      }
+   }
+
+   return unique;
+}
+
+// Locate Qt Assistant: bundled beside the programs, else the linked Qt
+QString US_Settings::assistantPath( QString* error, QStringList* searched )
+{
+   return resolveAssistant( { appBaseDir() + "/bin" }, assistantQtDirs(), error, searched );
+}
+
+// Resolve Qt Assistant from explicit bundled and Qt directories
+QString US_Settings::resolveAssistant( const QStringList& bundledDirs,
+                                       const QStringList& qtDirs,
+                                       QString*           error,
+                                       QStringList*       searched )
+{
+   const QStringList names = assistantNames();
+
+   if ( error )
+   {
+      error->clear();
+   }
+
+   // A bundled viewer that exists must be usable; never substitute another.
+   for ( const QString& dir : bundledDirs )
+   {
+      for ( const QString& name : names )
+      {
+         const QString   path = QDir::cleanPath( dir + "/" + name );
+         const QFileInfo info( path );
+
+         if ( searched )
+         {
+            *searched << path;
+         }
+
+         // A present Assistant.app with no usable inner binary is broken too.
+         const QString top = QDir::cleanPath( dir + "/" + name.section( '/', 0, 0 ) );
+
+         if ( !QFileInfo::exists( top ) )
+         {
+            continue;
+         }
+
+         if ( info.isFile() && info.isExecutable() )
+         {
+            return info.absoluteFilePath();
+         }
+
+         if ( error )
+         {
+            *error = QObject::tr( "The bundled Qt Assistant is not an "
+                                  "executable file:\n%1" )
+                        .arg( path );
+         }
+         return QString();
+      }
+   }
+
+   for ( const QString& dir : qtDirs )
+   {
+      for ( const QString& name : names )
+      {
+         const QString   path = QDir::cleanPath( dir + "/" + name );
+         const QFileInfo info( path );
+
+         if ( searched )
+         {
+            *searched << path;
+         }
+
+         if ( info.isFile() && info.isExecutable() )
+         {
+            return info.absoluteFilePath();
+         }
+      }
+   }
+
+   if ( error )
+   {
+      *error = QObject::tr( "Qt Assistant, which displays UltraScan help, "
+                            "was not found." );
+   }
+   return QString();
+}
 
 // License
 QStringList US_Settings::license( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "license", QStringList() ).toStringList();
 }
 
 void US_Settings::set_license( const QStringList& license )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   settings.setValue( "license", license );
 }
 
 // Master Password
 QByteArray US_Settings::UltraScanPW( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "UltraScanPW" ).toByteArray(); // No default
 }
 
 void US_Settings::set_UltraScanPW( const QByteArray& hash )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   settings.setValue( "UltraScanPW", hash );
+}
+
+// Hashes stored before the format was recorded are format 1.
+int US_Settings::UltraScanPWFormat( void )
+{
+   US_SettingsStore settings;
+   return settings.value( "UltraScanPWFormat", 1 ).toInt();
+}
+
+void US_Settings::set_UltraScanPWFormat( int format )
+{
+   US_SettingsStore settings;
+   settings.setValue( "UltraScanPWFormat", format );
 }
 
 // Temperature Tolerance
 double US_Settings::tempTolerance( void )
 {
-  QSettings settings( US3, "UltraScan" );
-  return settings.value( "tempTolerance", 0.5 ).toDouble(); // No default
+  US_SettingsStore settings;
+  bool             ok    = false;
+  const double     value = settings.value( "tempTolerance", 0.5 ).toDouble( &ok );
+  return ok && qIsFinite( value ) && value >= 0.0 ? value : 0.5;
 }
 
 void US_Settings::set_tempTolerance( double tempTolerance )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( tempTolerance == 0.5 )
     settings.remove( "tempTolerance" );
   else
     settings.setValue( "tempTolerance", tempTolerance );
 }
 
+// Set-speed resolution
+double US_Settings::speedResolution( void )
+{
+  const double default_resolution = 100.0;  // Default SetSpeedResolution
+  const QString dbgval = debug_value( "SetSpeedReso" );
+  if ( dbgval.isEmpty() )  return default_resolution;
+
+  bool   ok    = false;
+  double value = dbgval.toDouble( &ok );
+
+  // Callers divide by this
+  return ( ok  &&  qIsFinite( value )  &&  value > 0.0 )
+         ? value : default_resolution;
+}
+
 // Beckman Bug
 bool US_Settings::beckmanBug( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "beckmanBug", false ).toBool(); // No default
 }
 
 void US_Settings::set_beckmanBug( bool setBug )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( ! setBug )
     settings.remove( "beckmanBug" );
   else
@@ -183,32 +377,53 @@ void US_Settings::set_beckmanBug( bool setBug )
 }
 
 // Default data location  1 = DB, 2 = Disk
+static int dataLocationOverride = -1; // -1: no process-only override set
+
 int US_Settings::default_data_location( void )
 {
-  QSettings settings( US3, "UltraScan" );
-  return settings.value( "dataLocation", 2 ).toInt(); 
+   if ( dataLocationOverride >= 0 )
+   {
+      return dataLocationOverride;
+   }
+  US_SettingsStore settings;
+  return settings.value( "dataLocation", 2 ).toInt();
 }
 
 void US_Settings::set_default_data_location( int location )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( location == 2 )
     settings.remove( "dataLocation" );
   else
     settings.setValue( "dataLocation", location );
 }
 
+void US_Settings::set_default_data_location_override( int location )
+{
+   dataLocationOverride = location;
+}
+
+int US_Settings::default_data_location_override( void )
+{
+   return dataLocationOverride;
+}
+
+void US_Settings::clear_default_data_location_override( void )
+{
+   dataLocationOverride = -1;
+}
+
 // us_debug
 #ifndef NO_DB
 int US_Settings::us_debug( void )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    return settings.value( "us_debug", 0 ).toInt();
 }
 
 void US_Settings::set_us_debug( int level )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    if ( level == 0 )
       settings.remove( "us_debug" );
    else
@@ -228,20 +443,122 @@ void US_Settings::set_us_debug( int level )
 #endif
 
 // debug text
+namespace
+{
+QMutex& debug_defaults_mutex()
+{
+   static QMutex mutex;
+   return mutex;
+}
+
+bool& debug_defaults_loaded()
+{
+   static bool loaded = false;
+   return loaded;
+}
+
+QStringList& debug_defaults_cache()
+{
+   static QStringList cached;
+   return cached;
+}
+
+// A process's fixed, already resolved debug text (us_mpi_analysis:  the
+//  job's), returned by debug_text() instead of the saved and default lists
+bool& debug_session_active()
+{
+   static bool active = false;
+   return active;
+}
+
+QStringList& debug_session_list()
+{
+   static QStringList list;
+   return list;
+}
+
+bool debug_session( QStringList& list )
+{
+   QMutexLocker lock( &debug_defaults_mutex() );
+   if ( debug_session_active() )
+   {
+      list = debug_session_list();
+   }
+   return debug_session_active();
+}
+} // namespace
+
+void US_Settings::set_debug_text_session( const QStringList& resolved )
+{
+   QMutexLocker lock( &debug_defaults_mutex() );
+   debug_session_list()   = resolved;
+   debug_session_active() = true;
+}
+
+void US_Settings::clear_debug_text_session()
+{
+   QMutexLocker lock( &debug_defaults_mutex() );
+   debug_session_list().clear();
+   debug_session_active() = false;
+}
+
+QStringList US_Settings::debug_text_defaults()
+{
+   QMutexLocker lock( &debug_defaults_mutex() );
+   if ( !debug_defaults_loaded() )
+   {
+      const US_DebugText::Resolution res = US_DebugText::load_installation_defaults();
+      debug_defaults_cache()             = res.texts();
+      debug_defaults_loaded()            = true;
+
+      // Problems of the default layers (an unreadable file, a refused test
+      //  hook) are reported once per load, as us_mpi_analysis logs them
+      for ( const QString& warning : res.warnings )
+      {
+         qWarning().noquote() << "Debug text defaults:" << warning;
+      }
+   }
+   return debug_defaults_cache();
+}
+
+void US_Settings::reload_debug_defaults()
+{
+   QMutexLocker lock( &debug_defaults_mutex() );
+   debug_defaults_loaded() = false;
+   debug_defaults_cache().clear();
+}
+
 #ifndef NO_DB
 void US_Settings::set_debug_text( QStringList debuglist )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    if ( debuglist.count() == 0 )
       settings.remove( "debug_text" );
    else
       settings.setValue( "debug_text", debuglist );
 }
 
+QStringList US_Settings::debug_text_user()
+{
+   US_SettingsStore settings;
+   return settings.value( "debug_text", QStringList() ).toStringList();
+}
+
 QStringList US_Settings::debug_text( void )
 {
-   QSettings settings( US3, "UltraScan" );
-   return settings.value( "debug_text", "" ).toStringList();
+   QStringList session;
+   if ( debug_session( session ) )
+   {
+      return session;
+   }
+
+   const QStringList defaults = debug_text_defaults();
+   const QStringList user     = debug_text_user();
+   if ( defaults.isEmpty() )
+   {
+      return user;
+   }
+   return US_DebugText::merge( defaults, user );
 }
 
 #else
@@ -254,8 +571,19 @@ void US_Settings::set_debug_text( QStringList debuglist )
       us_sett_debug_text  = debuglist;
 }
 
+QStringList US_Settings::debug_text_user()
+{
+   return us_sett_debug_text;
+}
+
 QStringList US_Settings::debug_text( void )
 {
+   QStringList session;
+   if ( debug_session( session ) )
+   {
+      return session;
+   }
+
    return us_sett_debug_text;
 }
 #endif
@@ -285,13 +613,13 @@ QString US_Settings::debug_value( QString match )
 // Investigator
 QString US_Settings::us_inv_name( void )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    return settings.value( "us_investigator_name", "Not Available" ).toString();
 }
 
 void US_Settings::set_us_inv_name( const QString& name )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( name == "" )
     settings.remove( "us_investigator_name" );
   else
@@ -300,13 +628,13 @@ void US_Settings::set_us_inv_name( const QString& name )
 
 int US_Settings::us_inv_ID( void )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    return settings.value( "us_investigator_ID", -1 ).toInt();
 }
 
 void US_Settings::set_us_inv_ID( int id )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( id == -1 )
     settings.remove( "us_investigator_ID" );
   else
@@ -315,13 +643,13 @@ void US_Settings::set_us_inv_ID( int id )
 
 int US_Settings::us_inv_level( void )
 {
-   QSettings settings( US3, "UltraScan" );
+   US_SettingsStore settings;
    return settings.value( "us_investigator_level", 0 ).toInt();
 }
 
 void US_Settings::set_us_inv_level( int level )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( level == 0 )
     settings.remove( "us_investigator_level" );
   else
@@ -331,13 +659,13 @@ void US_Settings::set_us_inv_level( int level )
 // advanced level
 int US_Settings::advanced_level( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "advanced_level", 0 ).toInt();
 }
 
 void US_Settings::set_advanced_level( int level )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( level == 0 )
     settings.remove( "advanced_level" );
   else
@@ -347,13 +675,15 @@ void US_Settings::set_advanced_level( int level )
 // Threads
 int US_Settings::threads( void )
 {
-  QSettings settings( US3, "UltraScan" );
-  return settings.value( "threads", 1 ).toInt(); // No default
+  US_SettingsStore settings;
+  bool             ok    = false;
+  const int        value = settings.value( "threads", 1 ).toInt( &ok );
+  return ok && value > 0 ? value : 1;
 }
 
 void US_Settings::set_threads( int threads )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( threads == 1 )
     settings.remove( "threads" );
   else
@@ -363,13 +693,13 @@ void US_Settings::set_threads( int threads )
 // Noise Dialog:  0 -> Auto, 1 -> Dialog
 int US_Settings::noise_dialog( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "noise_dialog", 0 ).toInt();
 }
 
 void US_Settings::set_noise_dialog( int diagflag )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( diagflag == 0 )
     settings.remove( "noise_dialog" );
   else
@@ -380,7 +710,7 @@ void US_Settings::set_noise_dialog( int diagflag )
 
 QList<QStringList> US_Settings::databases( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   QList<QStringList> dblist; 
   int dbCount = settings.value( "dbCount", 0 ).toInt();
 
@@ -395,7 +725,7 @@ QList<QStringList> US_Settings::databases( void )
 
 void US_Settings::set_databases( const QList<QStringList>& dblist )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
 
   // First remove any existing database entries
   if ( settings.contains( "dbCount" ) )
@@ -421,13 +751,13 @@ void US_Settings::set_databases( const QList<QStringList>& dblist )
 
 QStringList US_Settings::defaultDB( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "defaultDB", QStringList() ).toStringList();
 }
 
 void US_Settings::set_defaultDB( const QStringList& defaultDB )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( defaultDB.isEmpty() )
     settings.remove( "defaultDB" );
   else
@@ -437,7 +767,7 @@ void US_Settings::set_defaultDB( const QStringList& defaultDB )
 // Optima Database Host Entries
 QList<QStringList> US_Settings::xpn_db_hosts( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   QList<QStringList> xhlist; 
   int xhCount = settings.value( "xhCount", 0 ).toInt();
 
@@ -452,7 +782,7 @@ QList<QStringList> US_Settings::xpn_db_hosts( void )
 
 void US_Settings::set_xpn_db_hosts( const QList<QStringList>& xhlist )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
 
   // First remove any existing database entries
   if ( settings.contains( "xhCount" ) )
@@ -478,13 +808,13 @@ void US_Settings::set_xpn_db_hosts( const QList<QStringList>& xhlist )
 
 QStringList US_Settings::defaultXpnHost( void )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   return settings.value( "defXpnHost", QStringList() ).toStringList();
 }
 
 void US_Settings::set_def_xpn_host( const QStringList& defXpnHost )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   if ( defXpnHost.isEmpty() )
     settings.remove( "defXpnHost" );
   else
@@ -495,10 +825,15 @@ void US_Settings::set_def_xpn_host( const QStringList& defXpnHost )
 /***************** DA status related **************************/
 void US_Settings::set_DA_status( const QString& status )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
 
-  QStringList status_list = status.split(":");
-  
+  const QStringList status_list = status.split( ":" );
+  // Ignore malformed updates; do not replace an existing valid state.
+  if ( status_list.size() != 2 || ( status_list[1] != "0" && status_list[1] != "1" ) )
+  {
+     return;
+  }
+
   if ( status_list[0] == "COM" ) 
     settings.setValue( "daComOpened", status_list[1] );
   if ( status_list[0] == "ACAD" ) 
@@ -507,7 +842,7 @@ void US_Settings::set_DA_status( const QString& status )
 
 bool US_Settings::get_DA_status( const QString& da_type )
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
 
   int status = 0;
   if ( da_type == "COM" )
@@ -526,7 +861,7 @@ bool US_Settings::get_DA_status( const QString& da_type )
 
 QString US_Settings::status()
 {
-  QSettings settings( US3, "UltraScan" );
+  US_SettingsStore settings;
   settings.setValue( "status_test", true );
   settings.sync();
   settings.remove( "status_test" );
@@ -546,5 +881,3 @@ QString US_Settings::status()
      break;
   }
 }
-     
-     

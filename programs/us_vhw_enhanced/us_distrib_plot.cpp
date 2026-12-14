@@ -93,20 +93,20 @@ DbgLv(1) << "DisPl: sed2 sed-" << dsedcs[2] << dsedcs[divsCount-3];
 
    show_plot();
 
-   connect( pb_plot_type,   SIGNAL( clicked()    ),
-            this,           SLOT  ( type_plot()  ) );
-   connect( pb_help,        SIGNAL( clicked()    ),
-            this,           SLOT  ( help()       ) );
-   connect( pb_close,       SIGNAL( clicked()        ),
-            this,           SLOT  ( save_and_close() ) );
-   connect( pb_histogram,   SIGNAL( clicked()    ),
-            this,           SLOT  ( hide_histo() ) );
-   connect( pb_envelope,    SIGNAL( clicked()    ),
-            this,           SLOT  ( hide_envel() ) );
-   connect( ct_sensitivity, SIGNAL( valueChanged(  double ) ),
-            this,           SLOT  ( change_sensit( double ) ) );
-   connect( ct_smoothing,   SIGNAL( valueChanged(  double ) ),
-            this,           SLOT  ( change_smooth( double ) ) );
+   connect( pb_plot_type,   &QAbstractButton::clicked,
+            this,           &US_DistribPlot::type_plot );
+   connect( pb_help,        &QAbstractButton::clicked,
+            this,           &US_DistribPlot::help );
+   connect( pb_close,       &QAbstractButton::clicked,
+            this,           &US_DistribPlot::save_and_close );
+   connect( pb_histogram,   &QAbstractButton::clicked,
+            this,           &US_DistribPlot::hide_histo );
+   connect( pb_envelope,    &QAbstractButton::clicked,
+            this,           &US_DistribPlot::hide_envel );
+   connect( ct_sensitivity, &QwtCounter::valueChanged,
+            this,           &US_DistribPlot::change_sensit );
+   connect( ct_smoothing,   &QwtCounter::valueChanged,
+            this,           &US_DistribPlot::change_smooth );
 }
 
 // Generate distribution,histogram plots and save the SVG files
@@ -123,7 +123,10 @@ void US_DistribPlot::save_plots( QString& plot1File, QString& plot2File )
 
    plot_distrib();
 
-   US_GuiUtil::save_plot( plot1File, data_plot );
+   if ( US_GuiUtil::save_plot( plot1File, data_plot ) != 0 )
+   {
+      qWarning() << plot1File << "plot not saved";
+   }
 
    // Set up, generate combined histogram plot and save it to a file
    dataPlotClear( data_plot );
@@ -136,7 +139,10 @@ void US_DistribPlot::save_plots( QString& plot1File, QString& plot2File )
 
    plot_combined();
 
-   US_GuiUtil::save_plot( plot2File, data_plot );
+   if ( US_GuiUtil::save_plot( plot2File, data_plot ) != 0 )
+   {
+      qWarning() << plot2File << "plot not saved";
+   }
 
    QString runID = plot1File.section( "/", -2, -2 );
 
