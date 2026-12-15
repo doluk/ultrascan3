@@ -143,7 +143,8 @@ if(NOT US3_NO_DB)
             )
 endif()
 
-target_link_libraries( us_utils PUBLIC Eigen3::Eigen )
+target_link_libraries(us_utils PRIVATE Eigen3::Eigen)
+target_compile_definitions(us_utils PRIVATE USE_EIGEN3)
 
 # Platform-specific libraries
 if(UNIX AND NOT APPLE)
@@ -219,7 +220,8 @@ if(BUILD_TESTING OR US3_PREFER_STATIC)
                 )
     endif()
 
-    target_link_libraries( us_utils_static PUBLIC Eigen3::Eigen )
+    target_link_libraries(us_utils_static PRIVATE Eigen3::Eigen)
+    target_compile_definitions(us_utils_static PRIVATE USE_EIGEN3)
 
     # Platform-specific libraries
     if(UNIX AND NOT APPLE)

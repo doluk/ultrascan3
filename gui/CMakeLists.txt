@@ -147,6 +147,8 @@ function(configure_us_gui_target target_name is_static)
 
     # OpenGL
     target_link_libraries(${target_name} PUBLIC OpenGL::GL)
+    target_link_libraries(${target_name} PRIVATE Eigen3::Eigen)
+    target_compile_definitions(${target_name} PRIVATE USE_EIGEN3)
 
     # GLU (required by qwtplot3d for gluCylinder, gluProject, etc.)
     # Must come AFTER qwtplot3d on MinGW because of link order.
