@@ -805,7 +805,7 @@ bool US_Buffer::readFromDB( IUS_DB2* db, const QString& bufID )
       }
       loaded.component << bc;
    }
-
+   bool has_cosed = true;
    q.clear();
 
    q << "get_cosed_components" << bufID;
@@ -815,10 +815,10 @@ bool US_Buffer::readFromDB( IUS_DB2* db, const QString& bufID )
    if ( status != IUS_DB2::OK && status != IUS_DB2::NOROWS )
    {
       qDebug() << "get_cosed_components error=" << status;
-      return false;
+      has_cosed = false;
    }
 
-   while ( db->next() )
+   while ( has_cosed && db->next() )
    {
       loaded.cosed_componentIDs << db->value( 0 ).toString();
    }
