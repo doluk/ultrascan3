@@ -114,12 +114,12 @@ DbgLv(2) << "LaNoi:allMod mID eID" << modIDs.at(ii) << modEdIDs.at(ii); }
          nenois    += qMin( 2, kenois );
          // adjust entry to have the right model-in-edit index
          lnoisGUID  = tmpGUIDs.at( 0 ).section( ":", 0, 1 )
-            + ":" + modelIndx;
+            + ":" + modelIndx + ":" + tmpGUIDs.at( 0 ).section( ":", 3 );
          nieGUIDs << lnoisGUID;
          if ( kenois > 1 )
          {  // add a second noise to the list
             lnoisGUID  = tmpGUIDs.at( 1 ).section( ":", 0, 1 )
-               + ":" + modelIndx;
+               + ":" + modelIndx + ":" + tmpGUIDs.at( 1 ).section( ":", 3 );
             nieGUIDs << lnoisGUID;
          }
 DbgLv(2) << "LaNoi: kenois nenois niesz" << kenois << nenois << nieGUIDs.size();
@@ -253,6 +253,7 @@ int US_LoadableNoise::noises_in_model( bool ondisk, QString mGUID,
    QString xnGUID;
    QString xmGUID;
    QString xntype;
+   QString xnID;
 
    nGUIDs.clear();
 
@@ -261,13 +262,14 @@ int US_LoadableNoise::noises_in_model( bool ondisk, QString mGUID,
       xnGUID = noiIDs  .at( ii );
       xmGUID = noiMoIDs.at( ii );
       xntype = noiTypes.at( ii );
+      xnID   = noiNoIDs.at( ii );
 
       if ( !ondisk )
          xntype = xntype.contains( "ri_nois", Qt::CaseInsensitive ) ?
                    "ri" : "ti";
      
       if ( mGUID == xmGUID )
-         nGUIDs << xnGUID + ":" + xntype + ":0000";
+         nGUIDs << xnGUID + ":" + xntype + ":0000:" + xnID;
    }
 
    return nGUIDs.size();
@@ -293,6 +295,7 @@ int US_LoadableNoise::id_list_db( QString daEditGUID )
    QString daEditID = db->value( 0 ).toString();
    DbgLv( 2 ) << "LaNoi:idlDB:  daEdit ID GUID" << daEditID << daEditGUID;
 
+   noiNoIDs.clear();
    noiIDs  .clear();
    noiEdIDs.clear();
    noiMoIDs.clear();
@@ -313,6 +316,7 @@ int US_LoadableNoise::id_list_db( QString daEditGUID )
    {  // Accumulate lists from noise records
       noiEdID = db->value( 2 ).toString();
 
+      noiNoIDs << db->value( 0 ).toString();
       noiIDs << db->value( 1 ).toString();
       noiTypes << db->value( 4 ).toString();
       noiMoIDs << db->value( 5 ).toString();
@@ -387,6 +391,7 @@ int US_LoadableNoise::id_list_disk( QString daEditGUID )
    noiTypes.clear();
    modIDs  .clear();
    modEdIDs.clear();
+   noiNoIDs.clear();
 
    // First build noise lists
 
@@ -417,6 +422,7 @@ int US_LoadableNoise::id_list_disk( QString daEditGUID )
          if ( xml.isStartElement()  &&  xml.name() == "noise" )
          {  // test for desired editGUID
             attr    = xml.attributes();
+            noiNoIDs << attr.value( "noiseID" ).toString();
             noiIDs   << attr.value( "noiseGUID"   ).toString();
             noiMoIDs << attr.value( "modelGUID"   ).toString();
             noiTypes << attr.value( "type"        ).toString();

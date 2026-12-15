@@ -96,7 +96,8 @@ US_NoiseLoader::US_NoiseLoader( IUS_DB2* db, QStringList& mieGUIDs,
       QString nie   = nieGUIDs.at( ii );         // noiseGUID:type:index in edit
       QString typ   = nie.section( ":", 1, 1 );  // type part ("ti" or "ri")
       QString mdx   = nie.section( ":", 2, 2 );  // model index part ("0001")
-              nie   = typ + "_noise " + mdx;     // list name ("ti_noise 0003")
+      QString noiseID = nie.section( ":", 3, 3 );
+              nie   = typ + "_noise " + mdx + " (NID" + noiseID + ")";     // list name ("ti_noise 0003")
       int     ndx   = mdx.toInt();               // integral model index
 
       twi_curr      = new QTreeWidgetItem( QStringList( nie ) );
@@ -328,6 +329,7 @@ void US_NoiseLoader::view_details()
       QString nie      = nieGUIDs.at( ii );
       QString typ      = nie.section( ":", 1, 1 );
       QString mdx      = nie.section( ":", 2, 2 );
+      QString noiseID  = nie.section( ":", 3, 3 );
       QString noisGUID = nie.section( ":", 0, 0 );
       QString typedesc;
 
@@ -339,7 +341,7 @@ void US_NoiseLoader::view_details()
 
       noise.load( isDB, noisGUID, db );  // load noise to get details
 
-      mtxt  += tr( "\nNoise record \"" ) + typ + "_noise " + mdx + "\"";
+      mtxt  += tr( "\nNoise record \"" ) + typ + "_noise " + mdx + " (NID" + noiseID + ")\"";
 
       if ( mdx.toInt() == 0 )
          mtxt  += tr( "  (from Latest/Loaded Model):\n" );
@@ -350,6 +352,7 @@ void US_NoiseLoader::view_details()
       mtxt  += tr( "  Type:           " ) + typedesc          + "\n";
       mtxt  += tr( "  Description:    " ) + noise.description + "\n";
       mtxt  += tr( "  Noise GUID:     " ) + noise.noiseGUID   + "\n";
+      mtxt  += tr( "  Noise ID:       " ) + noiseID           + "\n";
       mtxt  += tr( "  Model GUID:     " ) + noise.modelGUID   + "\n";
       mtxt  += tr( "  Values Count:   " )
          + QString::number( noise.count ) + "\n";

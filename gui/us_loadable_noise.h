@@ -60,7 +60,7 @@ class US_GUI_EXTERN US_LoadableNoise : public QObject
     int id_list_disk( QString );
 
     int dbg_level;
-
+    QStringList noiNoIDs;    // Noise IDs
     QStringList noiIDs;      // Noise GUIDs
     QStringList noiEdIDs;    // Noise edit GUIDs
     QStringList noiMoIDs;    // Noise model GUIDs
