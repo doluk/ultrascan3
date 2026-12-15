@@ -1,3 +1,4 @@
+#include "us_db_provider.h"
 #include <QCheckBox>
 #include <QCollator>
 #include <QDialog>
@@ -13,6 +14,7 @@
 #include <QXmlStreamReader>
 #include <QtNumeric>
 
+#include "us_ana_profile_load_gui.h"
 #include "us_auto_noise.h"
 #include "us_autoflow_analysis.h"
 #include "us_constants.h"
@@ -21,6 +23,7 @@
 #include "us_gui_settings.h"
 #include "us_lamm_astfvm.h"
 #include "us_model_simulation.h"
+#include "us_notify.h"
 #include "us_protocol_util.h"
 #include "us_run_protocol.h"
 #include "us_settings.h"
@@ -128,6 +131,8 @@ US_Analysis_auto::US_Analysis_auto() : US_Widgets()
   setMinimumSize( 950, 450 );
   adjustSize();
 
+  timer_update          = new QTimer( this );
+  timer_end_process     = new QTimer( this );
   in_gui_update = false;
   in_reload_end_process = false;
   all_processed = true;
@@ -233,73 +238,43 @@ static QSet<QString> us_statusJsonStages( const QString& status_json )
 //init correct # of us_labels rows based on passed # stages from AProfile
 void US_Analysis_auto::initPanel( QMap < QString, QString > & protocol_details )
 {
-  //Clear TreeWidget
-  treeWidget->clear();
-  Array_of_triples.clear();
-  Array_of_analysis.clear();
-  Array_of_analysis_by_requestID.clear();
-  Channel_to_requestIDs.clear();
-  channels_all.clear();
+   timer_update->stop();
+   disconnect( timer_update, &QTimer::timeout, this, &US_Analysis_auto::gui_update );
+   reset_auto();
 
-  Completed_triples.clear();
-  Failed_triples.clear();
-  Canceled_triples.clear();
-  Manual_update.clear();
-  History_read.clear();
-  Process_2dsafm.clear();
+   AProfileGUID      = protocol_details["aprofileguid"];
+   ProtocolName_auto = protocol_details["protocolName"];
+   invID             = protocol_details["invID_passed"].toInt();
 
-  TriplesArray.clear();
+   FileName = protocol_details["filename"];
 
-  AProfileGUID       = protocol_details[ "aprofileguid" ];
-  ProtocolName_auto  = protocol_details[ "protocolName" ];
-  invID              = protocol_details[ "invID_passed" ].toInt();
+   analysisIDs = protocol_details["analysisIDs"];
 
-  FileName           = protocol_details[ "filename" ];
-   
-  analysisIDs        = protocol_details[ "analysisIDs" ];
+   autoflowStatusID  = protocol_details["statusID"].toInt();
+   autoflowID_passed = protocol_details["autoflowID"].toInt();
 
-  autoflowStatusID   = protocol_details[ "statusID" ].toInt();
-  autoflowID_passed  = protocol_details[ "autoflowID" ].toInt();
+   sim_msg_pos_x = protocol_details["sim_msg_pos_x"].toInt();
+   sim_msg_pos_y = protocol_details["sim_msg_pos_y"].toInt();
 
-  sim_msg_pos_x      = protocol_details[ "sim_msg_pos_x" ].toInt();
-  sim_msg_pos_y      = protocol_details[ "sim_msg_pos_y" ].toInt();
+   autoflow_expType = protocol_details["expType"];
+   dataSource       = protocol_details["dataSource"];
 
-  autoflow_expType   = protocol_details[ "expType" ];
-  dataSource         = protocol_details[ "dataSource" ];
+   cleanup_velmwl_fit_widget();
+   cleanup_2dsa_widget();
+   twodsa_profile_ready  = false;
+   twodsa_chan_idx       = -1;
+   twodsa_nchannels      = 0;
+   twodsa_nspecies_total = 0;
 
-  velmwl_fit_open = false;
-
-  // ALEXEY: sdiag was never initialized here, so on the very first
-  // VEL-MWL channel of a run cleanup_velmwl_fit_widget()'s `if (!sdiag)`
-  // guard was testing an indeterminate/garbage pointer value rather than
-  // a real null -- when that garbage happened to be non-zero, close()
-  // dereferenced it and crashed. Initializing it here makes the guard
-  // correct for that first call.
-  sdiag = nullptr;
-
-  sdiag_2dsa            = nullptr;
-  twodsa_open           = false;
-  twodsa_chan_idx       = -1;
-  twodsa_nchannels      = 0;
-  twodsa_nspecies_total = 0;
-  progress_msg_2dsa     = nullptr; // ALEXEY: see progress_msg_mwlsim's own
-                                   // construction site (process_velmwl_
-                                   // after_all_channels_decided()) -- kept
-                                   // explicitly null until then, same as
-                                   // sdiag above, rather than left
-                                   // indeterminate.
-
-  //hide if ABDE, close message
-  if ( autoflow_expType == "ABDE")
-    {
+   // Hide the velocity controls during ABDE analysis.
+   if ( autoflow_expType == "ABDE" )
+   {
       qDebug() << "[ABDE] - ANALYSIS!";
-      //emit close_analysissetup_msg();
-
       lb_hdr1     ->hide();
       pb_show_all ->hide();
       pb_hide_all ->hide();
       treeWidget  ->hide();
-    }
+   }
   else
     {
       sdiag_norm_profile->hide();
@@ -313,20 +288,20 @@ void US_Analysis_auto::initPanel( QMap < QString, QString > & protocol_details )
     protocol_details_at_analysis        = protocol_details;
     protocol_details_at_analysis_velmwl = protocol_details;
 
-    US_Passwd pw;
-    US_DB2    db( pw.getPasswd() );
+    auto db = US_DBProvider::open();
 
     // Get the buffer data from the database
-    if ( db.lastErrno() != US_DB2::OK )
+    if ( db->lastErrno() != US_DB2::OK )
     {
-       QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + db.lastError() );
+       QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + db->lastError() );
+       abort_profile_setup( true );
        return;
     }
 
 
   //get investigator e-mail:
   investigator_details.clear();
-  investigator_details = get_investigator_info( &db, QString::number( invID ));
+  investigator_details = get_investigator_info( db.get(), QString::number( invID ) );
 
   //DB name
   QStringList DB = US_Settings::defaultDB();
@@ -351,33 +326,29 @@ void US_Analysis_auto::initPanel( QMap < QString, QString > & protocol_details )
 	}
 
       //check if MWL or SWL
-      QMap<QString, QString> abde_analysis_details = get_abdeAnalysis_info( &db, QString::number(autoflowID_passed));
-      QString abde_etype = abde_analysis_details["etype"];
-      qDebug() << "ABDE_exp_type: " << abde_etype;
+   QMap<QString, QString> abde_analysis_details = get_abdeAnalysis_info( db.get(), QString::number( autoflowID_passed ) );
+   QString                abde_etype            = abde_analysis_details["etype"];
+   qDebug() << "ABDE_exp_type: " << abde_etype;
+
+   if ( abde_etype == "MWL" || abde_etype == "SWL" )
+   {
+      protocol_details_at_analysis["abde_etype"] = abde_etype;
+      sdiag                                      = new US_MwlSpeciesFit( protocol_details_at_analysis );
+      if ( !sdiag->isReady() )
+      {
+         abort_profile_setup( true );
+         return;
+      }
 
       if ( abde_etype == "MWL" )
-	{
-	  protocol_details_at_analysis["abde_etype"] = "MWL";
-	  
-	  //Pre-process data (decomposition for MWL); build alt. GUI (to integrate and manually normalize);
-	  sdiag = new US_MwlSpeciesFit( protocol_details_at_analysis );
-	  //sdiag -> show(); //for debug
-	  
-	  qDebug() << "SSF-Dir: " << protocol_details_at_analysis["ssf_dir_name"];
-	  
-	  //now save ssf-produced-data to DB
-	  sdiag_convert = new US_ConvertGui("AUTO");
-	  sdiag_convert->import_ssf_data_auto( protocol_details_at_analysis );
-	  //sdiag_convert -> show(); //for debug
-	}
-      else if ( abde_etype == "SWL" )
-	{
-	  protocol_details_at_analysis["abde_etype"] = "SWL";
-	  sdiag = new US_MwlSpeciesFit( protocol_details_at_analysis );
+      {
+         // Save the decomposed data to the database before normalization.
+         QScopedPointer<US_ConvertGui> converter( new US_ConvertGui( "AUTO" ) );
+         converter->import_ssf_data_auto( protocol_details_at_analysis );
+      }
+      cleanup_velmwl_fit_widget();
+   }
 
-	  qDebug() << "Dir for GMP: " << protocol_details_at_analysis["directory_for_gmp"];
-	}
-      
       //Build channel -> {"Analyte #1:":pretty, ...} map (same lookup
       //US_ReporterGMP uses) so this Analysis-stage norm-profile plot's
       //legends show human-readable analyte names instead of the sanitized
@@ -385,7 +356,7 @@ void US_Analysis_auto::initPanel( QMap < QString, QString > & protocol_details )
       //was only done on the GMP-report side, which is why legends looked
       //right there but showed raw tokens here.
       QString abde_proto_xml;
-      US_ProtocolUtil::read_record_auto( ProtocolName_auto, invID, &abde_proto_xml, NULL, &db );
+      US_ProtocolUtil::read_record_auto( ProtocolName_auto, invID, &abde_proto_xml, nullptr, db.get() );
       QXmlStreamReader abde_proto_xmli( abde_proto_xml );
       US_RunProtocol currProto_abde;
       currProto_abde.fromXml( abde_proto_xmli );
@@ -420,13 +391,13 @@ void US_Analysis_auto::initPanel( QMap < QString, QString > & protocol_details )
 
       qDebug() << "RequestID: " << requestID;
 
-      analysis_details = read_autoflowAnalysis_record( &db, requestID );
+      analysis_details = read_autoflowAnalysis_record( db.get(), requestID );
 
       if ( !analysis_details.size() )
 	{
-	  analysis_details = read_autoflowAnalysisHistory_record( &db, requestID );
-	  qDebug() << "analysis_details.size() FROM autoflowAnalysisHistory -- " << analysis_details.size();
-	}
+      analysis_details = read_autoflowAnalysisHistory_record( db.get(), requestID );
+      qDebug() << "analysis_details.size() FROM autoflowAnalysisHistory -- " << analysis_details.size();
+   }
       else
 	qDebug() << "analysis_details.size() FROM autoflowAnalysis -- " << analysis_details.size();
       
@@ -612,9 +583,7 @@ void US_Analysis_auto::initPanel( QMap < QString, QString > & protocol_details )
 
   treeWidget->header()->resizeSection(0, max_width );
 
-  //TEST: QTimer for GroupBoxes' GUI update
-  timer_end_process = new QTimer;
-  timer_update      = new QTimer;
+  // Poll for analysis updates after initialization succeeds.
   connect(timer_update, &QTimer::timeout, this, &US_Analysis_auto::gui_update);
   timer_update->start(5000);     // 5 sec
 
@@ -683,6 +652,12 @@ void US_Analysis_auto::gui_update( )
       return; //  skip starting a new one
    }
 
+   // Without analyses, every one of them would count as complete
+   if ( Array_of_analysis.isEmpty() )
+   {
+      return;
+   }
+
    in_gui_update = true; // Flag in the midst of a reload
 
    /**** JSON structure ****************************************************************/
@@ -700,14 +675,12 @@ void US_Analysis_auto::gui_update( )
   
   */
 
-   US_Passwd pw;
-   US_DB2    db( pw.getPasswd() );
+   auto db = US_DBProvider::open();
 
    // Get the buffer data from the database
-   if ( db.lastErrno() != US_DB2::OK )
+   if ( db->lastErrno() != US_DB2::OK )
    {
-      QMessageBox::warning( this, tr( "Connection Problem" ),
-			    tr( "Could not connect to database \n" ) +  db.lastError() );
+      QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + db->lastError() );
       return;
    }
 
@@ -728,18 +701,18 @@ void US_Analysis_auto::gui_update( )
       QString requestID = ana_details["requestID"];
       
       QMap <QString, QString > current_analysis_details;
-      current_analysis_details = read_autoflowAnalysis_record( &db, requestID );
+      current_analysis_details = read_autoflowAnalysis_record( db.get(), requestID );
 
       if ( !current_analysis_details.size() )
 	{
-	  current_analysis_details = read_autoflowAnalysisHistory_record( &db, requestID );
-	  //set this triple as completed && history-read
-	  Completed_triples[ triple_curr_key ] = true;
-	  History_read[ triple_curr_key ]      = true;
-	  qDebug() << "FORM HISTORY: set Completed_triples[ " << triple_curr_key << " ] to " << Completed_triples[ triple_curr_key ];
-	}
+      current_analysis_details           = read_autoflowAnalysisHistory_record( db.get(), requestID );
+      //set this triple as completed && history-read
+      Completed_triples[triple_curr_key] = true;
+      History_read[triple_curr_key]      = true;
+      qDebug() << "FORM HISTORY: set Completed_triples[ " << triple_curr_key << " ] to " << Completed_triples[triple_curr_key];
+   }
 
-      
+
       QString cluster        = current_analysis_details[ "cluster" ]      ;
       QString filename       = current_analysis_details[ "filename" ]     ;
       QString curr_gfacID    = current_analysis_details[ "CurrentGfacID" ];
@@ -1878,6 +1851,11 @@ void US_Analysis_auto::get_ssf_dir_and_saveDB( QString& ssf_dir )
       }
    };
    sdiag = new US_MwlSpeciesFit( protocol_details_at_analysis_velmwl, aprof_progress );
+   if ( !sdiag->isReady() )
+   {
+      abort_profile_setup( false );
+      return;
+   }
    update_mwlsim_progress( "fit", 1, 1 );
    connect( sdiag, &US_MwlSpeciesFit::reject_velmwl_s, this, &US_Analysis_auto::velmwl_deconv_rejected );
    connect( sdiag, &US_MwlSpeciesFit::accept_velmwl_s, this, &US_Analysis_auto::velmwl_deconv_accepted );
@@ -1986,10 +1964,7 @@ void US_Analysis_auto::start_next_velmwl_channel( void )
                                       "did not finish, and the record could not be reset.\n\n"
                                       "Re-attach to retry." )
                                      .arg( chan_norm_c ) );
-            if ( progress_msg_mwlsim )
-            {
-               progress_msg_mwlsim->finish();
-            }
+            abort_profile_setup( false );
             return;
          }
       }
@@ -2042,33 +2017,32 @@ void US_Analysis_auto::start_next_velmwl_channel( void )
       m_c_r_id << stage_n_c << ch_name_c << f_name_c << mod_id_c;
       qDebug() << "[Post-Analysis], m_t_r_id -- " << m_c_r_id;
 
-      // now call sim. contructor
-      sdiag_mwlsim = new US_MwlSpeciesSim();
+      QScopedPointer<US_MwlSpeciesSim> mwl_sim( new US_MwlSpeciesSim() );
 
-      connect( sdiag_mwlsim, &US_MwlSpeciesSim::pass_editID_fromLoad, this, &US_Analysis_auto::get_editID );
+      connect( mwl_sim.data(), &US_MwlSpeciesSim::pass_editID_fromLoad, this, &US_Analysis_auto::get_editID );
 
-      connect( sdiag_mwlsim, &US_MwlSpeciesSim::pass_ssf_dir, this, &US_Analysis_auto::get_ssf_dir_and_saveDB );
+      connect( mwl_sim.data(), &US_MwlSpeciesSim::pass_ssf_dir, this, &US_Analysis_auto::get_ssf_dir_and_saveDB );
 
       // ALEXEY: Feed this channel's stage progress into the centralized dialog
-      connect( sdiag_mwlsim, &US_MwlSpeciesSim::stage_progress, this, &US_Analysis_auto::update_mwlsim_progress );
+      connect( mwl_sim.data(), &US_MwlSpeciesSim::stage_progress, this, &US_Analysis_auto::update_mwlsim_progress );
 
-      sdiag_mwlsim->select_models_auto( QString::number( invID ), m_c_r_id );
+      mwl_sim->select_models_auto( QString::number( invID ), m_c_r_id );
 
       /**
        -- Next: define buffer
-       sdiag_mwlsim -> define_buffer_auto: encode Water
+       mwl_sim -> define_buffer_auto: encode Water
        -- Next: define sim parameters
-       sdiag_mwlsim -> sim_params_auto
+       mwl_sim -> sim_params_auto
        -- Next: set Rotor to "Simulation" one
-       sdiag_mwlsim -> select_rotor_auto
+       mwl_sim -> select_rotor_auto
        -- Next: Start Simulation
-       sdiag_mwlsim -> start_sims_auto
+       mwl_sim -> start_sims_auto
     **/
-      sdiag_mwlsim->define_buffer_auto( invID );
+      mwl_sim->define_buffer_auto( invID );
 
       QMap<QString, QString> run_params = read_run_params( f_name_c );
       qDebug() << "run_params[bottom]=" << run_params["bottom"];
-      sdiag_mwlsim->sim_params_auto( run_params );
+      mwl_sim->sim_params_auto( run_params );
 
       /**
        Although we will select 'Default (Simulation)' rotor,
@@ -2078,10 +2052,10 @@ void US_Analysis_auto::start_next_velmwl_channel( void )
     **/
       QStringList rotor_defs;
       rotor_defs << "Default" << "(Simulation)";
-      sdiag_mwlsim->select_rotor_auto( rotor_defs );
+      mwl_sim->select_rotor_auto( rotor_defs );
 
       /** Run Simulations **/
-      sdiag_mwlsim->start_sims_auto();
+      mwl_sim->start_sims_auto();
 
       /**
        After Sims completed, save to Disk & re-use US_Convrt && US_Edit to save
@@ -2089,9 +2063,8 @@ void US_Analysis_auto::start_next_velmwl_channel( void )
        which constructs & shows THIS channel's US_MwlSpeciesFit dialog and
        then returns control back here.
      **/
-      sdiag_mwlsim->save_sims_auto();
-
       mwlsim_chan_idx = ca;
+      mwl_sim->save_sims_auto();
 
       // ALEXEY: Stop -- do not advance to the next channel. This
       // channel's fit dialog is now up, waiting on the user's Accept/
@@ -2247,6 +2220,9 @@ void US_Analysis_auto::finalize_velmwl_analysis_if_complete( void )
 // analysis_complete_auto() once the list is exhausted.
 void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
 {
+   twodsa_profile_ready = false;
+   cAP2_2dsa            = US_AnaProfile::AnaProf2DSA();
+
    qDebug() << "[US_Autoflow_analysis] process_velmwl_after_all_channels_decided(): "
                "claiming run-wide VEL-MWL completion, then starting 2DSA-IT "
                "post-processing for Approved channels.";
@@ -2283,16 +2259,18 @@ void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
    progress_msg_2dsa->setLabelText( tr( "Finalizing VEL-MWL completion..." ) );
    qApp->processEvents();
 
-   US_Passwd pw;
-   US_DB2*   db = new US_DB2( pw.getPasswd() );
+   auto db = US_DBProvider::open();
 
    if ( db->lastErrno() != US_DB2::OK )
    {
       qDebug() << "[US_Autoflow_analysis] "
                   "process_velmwl_after_all_channels_decided(): "
                   "DB connection failed -- aborting, run stays 'unknown' for retry.";
+      const QString error = db->lastError();
+      db.reset();
       progress_msg_2dsa->hide();
-      delete db;
+      QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + error );
+      abort_profile_setup( false );
       return;
    }
 
@@ -2310,7 +2288,7 @@ void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
     {
       qDebug() << "[US_Autoflow_analysis]
   process_velmwl_after_all_channels_decided(): " "completion already claimed
-  elsewhere -- backing off."; delete db; return;
+  elsewhere -- backing off."; db.reset(); return;
     }
   **/
 
@@ -2382,12 +2360,14 @@ void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
       QStringList qry_revert;
       qry_revert << "autoflow_velmwl_analysis_status_revert" << QString::number( autoflowID_passed );
       db->query( qry_revert );
+      db.reset();
       progress_msg_2dsa->hide();
-      delete db;
+      QMessageBox::warning( this, tr( "VELOCITY-MWL" ), tr( "Could not read the channel decisions." ) );
+      abort_profile_setup( false );
       return;
    }
 
-   delete db;
+   db.reset();
 
    qDebug() << "[US_Autoflow_analysis] Approved VEL-MWL channels for 2DSA-IT:" << channels_2dsa_approved;
 
@@ -2396,58 +2376,44 @@ void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
 
    // ALEXEY: Load this run's 2DSA Analysis-Profile settings (per-channel
    // s_min/s_max/s_grpts/k_min/k_max/k_grpts grid parameters) ONCE here,
-   // via the exact US_AnalysisProfileGui::inherit_protocol() pattern
-   // US_ReporterGMP uses to obtain cAP2 (US_ReporterGMP::currAProf.ap2DSA)
-   // -- the dialog class is constructed purely as a data loader and never
-   // shown/exec'd. Cached in cAP2_2dsa; start_next_2dsa_channel() looks up
+   // as US_ReporterGMP does to obtain cAP2 (US_ReporterGMP::currAProf.ap2DSA).
+   // Cached in cAP2_2dsa; start_next_2dsa_channel() looks up
    // each channel's matching parms[] entry from it below, before that
    // channel's US_2dsa is constructed, so US_AnalysisControl2D::
    // apply_auto_fit_params() has something to apply ahead of Start Fit.
    {
-      US_Passwd pw_ap;
-      US_DB2    db_ap( pw_ap.getPasswd() );
-
-      if ( db_ap.lastErrno() == US_DB2::OK )
+      auto           db_ap = US_DBProvider::open();
+      US_RunProtocol protocol;
+      if ( db_ap->lastErrno() != US_DB2::OK || !US_AnaProfileLoader::readProtocol( ProtocolName_auto, invID, *db_ap, protocol ) )
       {
-         US_RunProtocol currProto;
-         QString        xmlstr_ap( "" );
-         US_ProtocolUtil::read_record_auto( ProtocolName_auto, invID, &xmlstr_ap, NULL, &db_ap );
-         QXmlStreamReader xmli_ap( xmlstr_ap );
-         currProto.fromXml( xmli_ap );
+         const QString reason = db_ap->lastErrno() != US_DB2::OK ? "\n" + db_ap->lastError() : QString();
+         QMessageBox::warning(
+            this, tr( "Analysis Profile" ), tr( "Could not read the run protocol for 2DSA analysis." ) + reason );
+         abort_profile_setup( false );
+         return;
+      }
 
-         US_AnalysisProfileGui* aprof_loader = new US_AnalysisProfileGui;
-         // Reading reports/reportItems from the DB is the slow part: drive the
-         // step bar (stage range is 0..100) and detail line from it.
-         aprof_loader->progress_cb           = [this]( int done, int total, const QString& detail )
+      US_AnaProfileLoader::Options options;
+      options.progress = [this]( int done, int total, const QString& detail )
+      {
+         if ( !progress_msg_2dsa || total <= 0 )
          {
-            if ( !progress_msg_2dsa || total <= 0 )
-            {
-               return;
-            }
-            if ( !detail.isEmpty() )
-            {
-               progress_msg_2dsa->setLabelText( detail );
-            }
-            progress_msg_2dsa->setValue( qBound( 0, qRound( 100.0 * done / total ), 100 ) );
-         };
-         aprof_loader->inherit_protocol( &currProto );
-         aprof_loader->progress_cb = nullptr;
-         cAP2_2dsa                 = aprof_loader->currProf.ap2DSA;
-         delete aprof_loader;
-         progress_msg_2dsa->setValue( 0 );
-
-         qDebug() << "[US_Autoflow_analysis] "
-                     "process_velmwl_after_all_channels_decided(): "
-                     "loaded 2DSA Analysis Profile -- channels in profile:"
-                  << cAP2_2dsa.parms.size();
-      }
-      else
+            return;
+         }
+         if ( !detail.isEmpty() )
+         {
+            progress_msg_2dsa->setLabelText( detail );
+         }
+         progress_msg_2dsa->setValue( qBound( 0, qRound( 100.0 * done / total ), 100 ) );
+      };
+      const US_AnaProfileLoader::Result loaded = US_AnaProfileLoader::load( protocol, db_ap.get(), options );
+      if ( !US_AnaProfileLoadGui::usable( this, loaded ) )
       {
-         qDebug() << "[US_Autoflow_analysis] "
-                     "process_velmwl_after_all_channels_decided(): "
-                     "could not connect to DB to load the 2DSA Analysis Profile -- "
-                     "channels will fall back to US_AnalysisControl2D's own defaults.";
+         abort_profile_setup( false );
+         return;
       }
+      cAP2_2dsa = loaded.profile.ap2DSA;
+      progress_msg_2dsa->setValue( 0 );
    }
 
    // Seed this stage's protocol_details from the VEL-MWL stage's map --
@@ -2475,6 +2441,7 @@ void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
     }
   **/
 
+   twodsa_profile_ready = true;
    start_next_2dsa_channel();
 }
 
@@ -2490,10 +2457,16 @@ void US_Analysis_auto::process_velmwl_after_all_channels_decided( void )
 // US_SolveSim on a real thread).
 void US_Analysis_auto::start_next_2dsa_channel( void )
 {
+   if ( !twodsa_profile_ready )
+   {
+      return;
+   }
+
    ++twodsa_chan_idx;
 
    if ( twodsa_chan_idx >= channels_2dsa_approved.size() )
    {
+      twodsa_profile_ready = false;
       // All Approved channels processed -- the VEL-MWL run is complete.
       // Every channel's US_2dsa auto-fit (run_2dsa_auto()) already loops
       // over that channel's species (S1, S2, ...) itself before firing
@@ -2555,7 +2528,7 @@ void US_Analysis_auto::start_next_2dsa_channel( void )
    // auto constructor to pick up -- see US_AnalysisControl2D::
    // apply_auto_fit_params(), called from US_2dsa::run_2dsa_auto() before
    // each species' Start Fit. Matched with whitespace/"/" stripped from
-   // both sides: US_AnalysisProfileGui::inherit_protocol() builds
+   // both sides: US_AnaProfileLoader builds
    // parms[].channel via chname.replace(" / ", ""), so a channel this
    // codebase calls "2 / S" is stored there as the compact "2S" -- not
    // chan_norm's own "N / X" form.
@@ -2680,14 +2653,13 @@ void US_Analysis_auto::start_next_2dsa_channel( void )
 // stage switch.
 void US_Analysis_auto::finalize_velmwl_species_selection( void )
 {
-   US_Passwd pw;
-   US_DB2    db( pw.getPasswd() );
+   auto db = US_DBProvider::open();
 
-   if ( db.lastErrno() != US_DB2::OK )
+   if ( db->lastErrno() != US_DB2::OK )
    {
       QMessageBox::warning( this,
                             tr( "Connection Problem" ),
-                            tr( "Could not connect to database: \n" ) + db.lastError() +
+                            tr( "Could not connect to database: \n" ) + db->lastError() +
                                tr( "\n\nThe run stays in the ANALYSIS stage; re-attach to retry." ) );
       return;
    }
@@ -2699,11 +2671,11 @@ void US_Analysis_auto::finalize_velmwl_species_selection( void )
 
    QStringList                qry_read;
    qry_read << "read_autoflowAnalysisVelMwl_record" << QString::number( autoflowID_passed );
-   db.query( qry_read );
+   db->query( qry_read );
 
-   if ( db.lastErrno() == US_DB2::OK && db.next() )
+   if ( db->lastErrno() == US_DB2::OK && db->next() )
    {
-      QJsonObject jobj = QJsonDocument::fromJson( db.value( 0 ).toString().toUtf8() ).object();
+      QJsonObject jobj = QJsonDocument::fromJson( db->value( 0 ).toString().toUtf8() ).object();
 
       QCollator   collator;
       collator.setNumericMode( true ); // S2 < S10
@@ -2721,7 +2693,7 @@ void US_Analysis_auto::finalize_velmwl_species_selection( void )
          {
             QString  label = specs[is];
             US_Model mdl;
-            int      rc = mdl.load( true, mobj.value( specs[is] ).toString(), &db );
+            int      rc = mdl.load( true, mobj.value( specs[is] ).toString(), db.get() );
             if ( rc == US_DB2::OK && !mdl.dataDescrip.isEmpty() )
             {
                label += ": " + mdl.dataDescrip; // same text the Report shows per species
@@ -2750,9 +2722,9 @@ void US_Analysis_auto::finalize_velmwl_species_selection( void )
    // dismissed form leaves autoflowAnalysisVelMwlStages at 'unknown'.
    QStringList qry_user;
    qry_user << "get_user_info";
-   db.query( qry_user );
-   db.next();
-   QString                user_submitter = db.value( 2 ).toString() + ", " + db.value( 1 ).toString(); // lname, fname
+   db->query( qry_user );
+   db->next();
+   QString                user_submitter = db->value( 2 ).toString() + ", " + db->value( 1 ).toString(); // lname, fname
 
    QMap<QString, QString> gmp_submitter_map;
    while ( true )
@@ -2790,7 +2762,7 @@ void US_Analysis_auto::finalize_velmwl_species_selection( void )
    // (3) claim the run-wide ANALYSIS -> REPORT transition (unknown -> STARTED)
    QStringList qry_claim;
    qry_claim << "autoflow_velmwl_analysis_status" << QString::number( autoflowID_passed );
-   int unique_start = db.statusQuery( qry_claim );
+   int unique_start = db->statusQuery( qry_claim );
 
    if ( unique_start != 1 )
    {
@@ -2824,9 +2796,9 @@ void US_Analysis_auto::finalize_velmwl_species_selection( void )
    qry_sel << "update_autoflowAnalysisVelMwl_species_selections" << QString::number( autoflowID_passed )
            << QString::fromUtf8( QJsonDocument( sel_json ).toJson( QJsonDocument::Compact ) );
 
-   if ( db.statusQuery( qry_sel ) != US_DB2::OK )
+   if ( db->statusQuery( qry_sel ) != US_DB2::OK )
    {
-      db.query( qry_revert );
+      db->query( qry_revert );
       QMessageBox::warning( this,
                             tr( "AutoflowAnalysisVelMwl Record Not Updated" ),
                             tr( "The species selection could not be saved.\n\n"
@@ -2837,7 +2809,7 @@ void US_Analysis_auto::finalize_velmwl_species_selection( void )
    // (5) autoflowStatus: analysisVelMwl / analysisVelMwlts
    if ( !record_AnalysisVelMwl_status( gmp_submitter_map["Comment:"] ) )
    {
-      db.query( qry_revert );
+      db->query( qry_revert );
       return;
    }
 
@@ -2937,26 +2909,25 @@ bool US_Analysis_auto::show_velmwl_species_selection_dialog( const QMap<QString,
 
 bool US_Analysis_auto::record_AnalysisVelMwl_status( const QString& comment )
 {
-   US_Passwd pw;
-   US_DB2    db( pw.getPasswd() );
+   auto db = US_DBProvider::open();
 
-   if ( db.lastErrno() != US_DB2::OK )
+   if ( db->lastErrno() != US_DB2::OK )
    {
-      QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database: \n" ) + db.lastError() );
+      QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database: \n" ) + db->lastError() );
       return false;
    }
 
    QStringList qry;
    qry << "get_user_info";
-   db.query( qry );
-   db.next();
+   db->query( qry );
+   db->next();
 
    QJsonObject person;
-   person["ID"]    = QString::number( db.value( 0 ).toInt() );
-   person["fname"] = db.value( 1 ).toString();
-   person["lname"] = db.value( 2 ).toString();
-   person["email"] = db.value( 4 ).toString();
-   person["level"] = QString::number( db.value( 5 ).toInt() );
+   person["ID"]    = QString::number( db->value( 0 ).toInt() );
+   person["fname"] = db->value( 1 ).toString();
+   person["lname"] = db->value( 2 ).toString();
+   person["email"] = db->value( 4 ).toString();
+   person["level"] = QString::number( db->value( 5 ).toInt() );
 
    // same shape as analysisABDE: { "Person":[{...}], "Comment":"..." }
    QJsonObject status_json;
@@ -2978,7 +2949,7 @@ bool US_Analysis_auto::record_AnalysisVelMwl_status( const QString& comment )
        << QString::number( autoflowID_passed )
        << QString::fromUtf8( QJsonDocument( status_json ).toJson( QJsonDocument::Compact ) );
 
-   if ( db.statusQuery( qry ) != US_DB2::OK )
+   if ( db->statusQuery( qry ) != US_DB2::OK )
    {
       QMessageBox::warning( this,
                             tr( "AutoflowStatus Record Not Updated" ),
@@ -3062,12 +3033,11 @@ bool US_Analysis_auto::load_velmwl_channel_decision( QString autoflowID, QString
       return false;
    }
 
-   US_Passwd pw;
-   US_DB2*   db = new US_DB2( pw.getPasswd() );
+   auto db = US_DBProvider::open();
 
    if ( db->lastErrno() != US_DB2::OK )
    {
-      delete db;
+      db.reset();
       return false;
    }
 
@@ -3089,16 +3059,15 @@ bool US_Analysis_auto::load_velmwl_channel_decision( QString autoflowID, QString
       }
    }
 
-   delete db;
+   db.reset();
    return found;
 }
 
 // ALEXEY: Flags a channel as fully prepared for 2DSA-IT -- see header doc.
 bool US_Analysis_auto::mark_velmwl_channel_prep_done( const QString& chann )
 {
-   US_Passwd pw;
-   US_DB2    db( pw.getPasswd() );
-   if ( db.lastErrno() != US_DB2::OK )
+   auto db = US_DBProvider::open();
+   if ( db->lastErrno() != US_DB2::OK )
    {
       return false;
    }
@@ -3106,15 +3075,14 @@ bool US_Analysis_auto::mark_velmwl_channel_prep_done( const QString& chann )
    QStringList qry;
    qry << "update_autoflowAnalysisVelMwl_channel_prepDone" << QString::number( autoflowID_passed ) << chann;
 
-   return db.statusQuery( qry ) == US_DB2::OK;
+   return db->statusQuery( qry ) == US_DB2::OK;
 }
 
 // ALEXEY: Clears a stale Accepted/prepDone==0 record -- see header doc.
 bool US_Analysis_auto::reset_velmwl_incomplete_channel( const QString& chann )
 {
-   US_Passwd pw;
-   US_DB2    db( pw.getPasswd() );
-   if ( db.lastErrno() != US_DB2::OK )
+   auto db = US_DBProvider::open();
+   if ( db->lastErrno() != US_DB2::OK )
    {
       return false;
    }
@@ -3122,7 +3090,7 @@ bool US_Analysis_auto::reset_velmwl_incomplete_channel( const QString& chann )
    QStringList qry;
    qry << "reset_autoflowAnalysisVelMwl_channel_incomplete" << QString::number( autoflowID_passed ) << chann;
 
-   return db.statusQuery( qry ) == US_DB2::OK;
+   return db->statusQuery( qry ) == US_DB2::OK;
 }
 
 // Get editID from selected model
@@ -3136,20 +3104,18 @@ QMap<QString, QString> US_Analysis_auto::read_run_params( QString f_name_c )
 {
    QMap<QString, QString> run_parms;
 
-   US_Passwd              pw;
-   QString                masterPW = pw.getPasswd();
-   US_DB2                 db( masterPW );
+   auto                   db = US_DBProvider::open();
 
-   if ( db.lastErrno() != US_DB2::OK )
+   if ( db->lastErrno() != US_DB2::OK )
    {
       QMessageBox::warning(
-         this, tr( "Connection Problem" ), tr( "Read protocol: Could not connect to database \n" ) + db.lastError() );
+         this, tr( "Connection Problem" ), tr( "Read protocol: Could not connect to database \n" ) + db->lastError() );
       return run_parms;
    }
 
    US_RunProtocol currProto;
    QString        xmlstr( "" );
-   US_ProtocolUtil::read_record_auto( ProtocolName_auto, invID, &xmlstr, NULL, &db );
+   US_ProtocolUtil::read_record_auto( ProtocolName_auto, invID, &xmlstr, nullptr, db.get() );
    QXmlStreamReader xmli( xmlstr );
    currProto.fromXml( xmli );
 
@@ -3180,9 +3146,9 @@ QMap<QString, QString> US_Analysis_auto::read_run_params( QString f_name_c )
    qDebug() << "[VEL-MWL: in read_run_params() ], editGUID -- " << e_ID_for_velmwl;
    QStringList query;
    query << "get_editID" << e_ID_for_velmwl;
-   db.query( query );
-   db.next();
-   QString editID = db.value( 0 ).toString();
+   db->query( query );
+   db->next();
+   QString editID = db->value( 0 ).toString();
 
    QString edirpath = US_Settings::resultDir() + "/" + f_name_c;
    QDir    edir( edirpath );
@@ -3193,12 +3159,12 @@ QMap<QString, QString> US_Analysis_auto::read_run_params( QString f_name_c )
 
    query.clear();
    query << "get_editedData" << editID;
-   db.query( query );
-   db.next();
-   QString efilename = db.value( 3 ).toString();
+   db->query( query );
+   db->next();
+   QString efilename = db->value( 3 ).toString();
 
    QString efilepath = edirpath + "/" + efilename;
-   db.readBlobFromDB( efilepath, "download_editData", editID.toInt() );
+   db->readBlobFromDB( efilepath, "download_editData", editID.toInt() );
 
    // read XML section && extract meniscus value
    double meniscus_p = 0;
@@ -3281,9 +3247,7 @@ QMap<QString, QString> US_Analysis_auto::read_run_params( QString f_name_c )
 void US_Analysis_auto::update_autoflow_record_atAnalysis( void )
 {
    // Check DB connection
-   US_Passwd pw;
-   QString   masterpw = pw.getPasswd();
-   US_DB2*   db       = new US_DB2( masterpw );
+   auto db = US_DBProvider::open();
 
    if ( db->lastErrno() != US_DB2::OK )
    {
@@ -3322,17 +3286,15 @@ bool US_Analysis_auto::loadData( QMap < QString, QString > & triple_information 
 
    const auto fail = [this]( const QString& detail )
    {
-      QApplication::restoreOverrideCursor();
       QMessageBox::warning( this, tr( "Data Load Problem" ), detail );
       return false;
    };
 
-   US_Passwd pw;
-   US_DB2    db( pw.getPasswd() );
+   auto db = US_DBProvider::open();
 
-   if ( db.lastErrno() != US_DB2::OK )
+   if ( db->lastErrno() != US_DB2::OK )
    {
-      return fail( tr( "There was an error connecting to the database:\n" ) + db.lastError() );
+      return fail( tr( "There was an error connecting to the database:\n" ) + db->lastError() );
    }
 
    const QString tripleName   = triple_information["triple_name"];
@@ -3340,7 +3302,7 @@ bool US_Analysis_auto::loadData( QMap < QString, QString > & triple_information 
    int           editedDataID = -1;
    QString       error;
    const int     status = US_EditedDataLoaders::loadAutoflow(
-      &db, tripleName, runID, US_Settings::resultDir() + "/" + runID, editedData, rawData, editedDataID, error );
+      db.get(), tripleName, runID, US_Settings::resultDir() + "/" + runID, editedData, rawData, editedDataID, error );
 
    if ( status != IUS_DB2::OK )
    {
@@ -3357,101 +3319,90 @@ bool US_Analysis_auto::loadData( QMap < QString, QString > & triple_information 
 //Load rawData/editedData
 bool US_Analysis_auto::loadModel( QMap < QString, QString > & triple_information )
 {
-  US_Passwd   pw;
-  US_DB2* db = new US_DB2( pw.getPasswd() );
-    
-  if ( db->lastErrno() != US_DB2::OK )
-    {
-      QApplication::restoreOverrideCursor();
-      QMessageBox::information( this,
-				tr( "DB Connection Problem" ),
-				tr( "There was an error connecting to the database:\n" )
-				+ db->lastError() );
-      
+   auto db = US_DBProvider::open();
+
+   if ( db->lastErrno() != US_DB2::OK )
+   {
+      QMessageBox::information(
+         this, tr( "DB Connection Problem" ), tr( "There was an error connecting to the database:\n" ) + db->lastError() );
+
       return false;
-    }
+   }
 
   //first, get ModelIDs corresponding to editedDataID AND triple_stage && select latest one
   QStringList query;
   query << "get_modelDescsIDs" << triple_information[ "eID" ];
   db->query( query );
-  
+
   qDebug() << "In loadModel() Query: " << query;
-  
-  int latest_update_time = 1e100;
-  int mID=0;
-  
+
+  US_NewestRecord newest; // the stage's most recently updated model
+
   while ( db->next() )
-    {
-      QString  description         = db->value( 0 ).toString();
-      int      modelID             = db->value( 1 ).toInt();
-      //QString  date                = US_Util::toUTCDatetimeText( db->value( 3 ).toDateTime().toString( "yyyy/MM/dd HH:mm" ), true );
-      QDateTime date               = db->value( 2 ).toDateTime();
+  {
+     QString     description = db->value( 0 ).toString();
+     int         modelID     = db->value( 1 ).toInt();
+     QDateTime   date        = db->value( 2 ).toDateTime();
 
-      QDateTime now = QDateTime::currentDateTime();
+     QStringList a_stage_types  = triple_information["stage_name"].split( "-" );
+     bool        stage_identity = true;
+     for ( const QString& sub : a_stage_types )
+     {
+        if ( !description.contains( sub ) )
+        {
+           stage_identity = false;
+        }
+     }
 
-      QStringList a_stage_types = triple_information[ "stage_name" ].split("-");
-      bool stage_identity = true;
-      for (const QString& sub : a_stage_types )
-	{
-	  if (!description.contains(sub))
-	    stage_identity = false; 
-	}
-      
-      //if ( description.contains( triple_information[ "stage_name" ] ) )
-      if ( stage_identity )
-	{
-	  if ( triple_information[ "stage_name" ] == "2DSA" )
-	    {
-	      if ( !description.contains("-FM_") && !description.contains("-IT_") && !description.contains("-MC_") && !description.contains("_mcN") )
-		{
-		  int time_to_now = date.secsTo(now);
-		  if ( time_to_now < latest_update_time )
-		    {
-             latest_update_time = time_to_now;
+     if ( stage_identity )
+     {
+        if ( triple_information["stage_name"] == "2DSA" )
+        {
+           if ( !description.contains( "-FM_" ) && !description.contains( "-IT_" ) && !description.contains( "-MC_" ) &&
+                !description.contains( "_mcN" ) )
+           {
+              newest.offer( modelID, date );
+           }
+        }
+        else
+        {
+           newest.offer( modelID, date );
+        }
+     }
+  }
 
-             qDebug() << "Model 2DSA: ID, desc, timetonow -- " << modelID << description << time_to_now;
+  const QString triple = triple_information.value( "triple_name" );
+  const QString stage  = triple_information.value( "stage_name" );
+  const int     mID    = newest.id();
+  if ( mID <= 0 )
+  {
+     QMessageBox::warning( this, tr( "No Stage Model" ), tr( "No model was found for %1 (%2)." ).arg( triple, stage ) );
+     return false;
+  }
 
-             mID = modelID;
-          }
-      }
-       }
-       else
-       {
-          int time_to_now = date.secsTo( now );
-          if ( time_to_now < latest_update_time )
-          {
-             latest_update_time = time_to_now;
-
-             qDebug() << "Model NON-2DSA: ID, desc, timetonow -- " << modelID << description << time_to_now;
-
-             mID = modelID;
-          }
-       }
-   }
-    }
-  
-  int  rc      = 0;
+  int rc = 0;
   qDebug() << "ModelID to retrieve: -- " << mID;
-  rc   = model.load( QString::number( mID ), db );
+  rc = model.load( QString::number( mID ), db.get() );
   qDebug() << "LdM:  model load rc" << rc;
+  if ( rc != US_DB2::OK )
+  {
+     QMessageBox::critical(
+        this, tr( "Model Load Failed" ), tr( "Could not load model %1 for %2 (%3)." ).arg( mID ).arg( triple, stage ) );
+     return false;
+  }
   qApp->processEvents();
 
-  model_loaded = model;   // Save model exactly as loaded
-  model_used   = model;   // Make that the working model
-  is_dmga_mc   = ( model.monteCarlo  &&
-		   model.description.contains( "DMGA" )  &&
-		   model.description.contains( "_mcN" ) );
-  qDebug() << "post-Load mC" << model.monteCarlo << "is_dmga_mc" << is_dmga_mc
-	   << "description" << model.description;
-  
+  model_loaded = model; // Save model exactly as loaded
+  model_used   = model; // Make that the working model
+  is_dmga_mc   = ( model.monteCarlo && model.description.contains( "DMGA" ) && model.description.contains( "_mcN" ) );
+  qDebug() << "post-Load mC" << model.monteCarlo << "is_dmga_mc" << is_dmga_mc << "description" << model.description;
+
   if ( model.components.size() == 0 )
-    {
-      QMessageBox::critical( this, tr( "Empty Model" ),
-			     tr( "Loaded model has ZERO components!" ) );
-      return false;
-    }
-  
+  {
+     QMessageBox::critical( this, tr( "Empty Model" ), tr( "Loaded model has ZERO components!" ) );
+     return false;
+  }
+
   ti_noise.count = 0;
   ri_noise.count = 0;
   ti_noise.values.clear();
@@ -3471,11 +3422,18 @@ bool US_Analysis_auto::loadModel( QMap < QString, QString > & triple_information
 // Load the noise of the model, as autoflow analysis and the GMP reporter choose it
 bool US_Analysis_auto::loadNoises( const QMap<QString, QString>& triple_information )
 {
-   return US_AutoNoise::load( this, invID, triple_information, edata, model, ti_noise, ri_noise );
+   // View Fit is asked for by the user, so a reason no noise was loaded is shown
+   QString    problem;
+   const bool loaded = US_AutoNoise::load( this, invID, triple_information, edata, model, ti_noise, ri_noise, &problem );
+   if ( !problem.isEmpty() )
+   {
+      US_Notify::warning( this, tr( "Noise Not Loaded" ), problem );
+   }
+   return loaded;
 }
 
 //Simulate Model
-void US_Analysis_auto::simulateModel( )
+bool US_Analysis_auto::simulateModel()
 {
   progress_msg->setLabelText( "Simulating model..." );
   progress_msg->setValue( 0 );
@@ -3485,15 +3443,14 @@ void US_Analysis_auto::simulateModel( )
 
 
   // Initialize simulation parameters using edited data information
-  US_Passwd               pw;
-  std::unique_ptr<US_DB2> dbP( new US_DB2( pw.getPasswd() ) );
+  auto db = US_DBProvider::open();
 
   // Use the experiment speed steps if they cover the data; otherwise derive steps from the scans
   exp_steps = US_SimulationParameters::speedStepsCoverData( speed_steps, *edata );
   dat_steps = !exp_steps;
   QString     tmst_fpath = US_Settings::resultDir() + "/" + FileName_parsed + "/" + FileName_parsed + ".time_state.tmst";
   QStringList check_results =
-     US_ModelSimulation::prepare( dbP.get(), *edata, model, adv_vals, exp_steps, speed_steps, tmst_fpath, true, simparams, *sdata );
+     US_ModelSimulation::prepare( db.get(), invID, *edata, model, adv_vals, exp_steps, speed_steps, tmst_fpath, simparams, *sdata );
   if ( !check_results.isEmpty() )
   {
      QMessageBox msgBox( this );
@@ -3512,16 +3469,15 @@ void US_Analysis_auto::simulateModel( )
         }
         msgBox.setInformativeText( tr( qPrintable( info ) ) );
      }
-     msgBox.addButton( tr( "Continue" ), QMessageBox::RejectRole );
-     QPushButton* bAbort = msgBox.addButton( tr( "Abort" ), QMessageBox::YesRole );
+     QPushButton* bContinue = msgBox.addButton( tr( "Continue" ), QMessageBox::AcceptRole );
+     QPushButton* bAbort    = msgBox.addButton( tr( "Abort" ), QMessageBox::RejectRole );
      msgBox.setDefaultButton( bAbort );
+     msgBox.setEscapeButton( bAbort );
      msgBox.exec();
 
-     if ( msgBox.clickedButton() == bAbort )
+     if ( msgBox.clickedButton() != bContinue )
      {
-        QApplication::restoreOverrideCursor();
-        qApp->processEvents();
-        return;
+        return false;
      }
   }
   sdata->cell        = rdata->cell;
@@ -3534,7 +3490,7 @@ void US_Analysis_auto::simulateModel( )
   const int ncomp = model.components.size();
   progress_msg->setRange( 0, ncomp );
 
-  nthread = US_ModelSimulation::threadCount( ncomp );
+  nthread = US_ModelSimulation::threadCount( model );
 
   // The run's buffer: the solution's, with the program's compressibility (hardwired
   // to zero for now) and manual flag; the solution record keeps what was loaded
@@ -3545,13 +3501,18 @@ void US_Analysis_auto::simulateModel( )
   // Do simulation by several possible ways: 1-/Multi-thread, ASTFEM/ASTFVM
   if ( nthread < 2 )
   {
-     simulation()->simulate( model, simparams, *sdata, run_buffer, dbg_level );
+     if ( !simulation()->simulate( model, simparams, *sdata, run_buffer, dbg_level ) )
+     {
+        return false;
+     }
      show_results();
   }
-  else
+  else if ( !simulation()->start( model, simparams, *sdata, run_buffer, nthread ) )
   {
-     simulation()->start( model, simparams, *sdata, run_buffer, nthread );
+     return false;
   }
+
+  return true;
 }
 
 // The simulation runner, connected to the progress dialog and results
@@ -3600,7 +3561,6 @@ void US_Analysis_auto::show_results( )
 
 
    plotres();
-   QApplication::restoreOverrideCursor();
 
    // Ends a threaded run's progress dialog; show_overlay() ends a single-thread run's
    if ( simrun != nullptr && !simrun->running() )
@@ -3755,6 +3715,34 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
     US_GmpProgress::acquire( this, progress_msg )->setWindowTitle( tr( "Autoflow Analysis" ) );
     progress_msg->setStage( 1, 0, tr( "Overlay plot generation" ), tr( "Downloading data and models..." ), 5 );
 
+    // A failed overlay discards its working data before the update timer resumes.
+    const auto cancelOverlay = [this]
+    {
+       edata = nullptr;
+       rdata = nullptr;
+       sdata = nullptr;
+       editedData.clear();
+       rawData.clear();
+       wsdata = US_DataIO::RawData{};
+       speed_steps.clear();
+       simparams    = US_SimulationParameters{};
+       model        = US_Model{};
+       model_loaded = US_Model{};
+       model_used   = US_Model{};
+       ti_noise     = US_Noise{};
+       ri_noise     = US_Noise{};
+       solution_rec = US_Solution{};
+       solution     = US_Math2::SolutionData{};
+       dataLoaded   = false;
+       buffLoaded   = false;
+       haveSim      = false;
+       is_dmga_mc   = false;
+       eID_global   = 0;
+       scanCount    = 0;
+       progress_msg->finish();
+       resplot_done();
+    };
+
     // msg_sim = new QMessageBox(this);
     // msg_sim->setIcon(QMessageBox::Information);
 
@@ -3829,8 +3817,7 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
 
     if ( !loadData( triple_info_map ) )
     {
-       progress_msg->close();
-       resplot_done(); // restart the update timer stopped above
+       cancelOverlay();
        return;
     }
     progress_msg->setValue( 1 );
@@ -3844,27 +3831,26 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
     // Get speed steps from DB experiment (and maybe timestate)
     QString     tmst_fpath = US_Settings::resultDir() + "/" + FileName_parsed + "/" + FileName_parsed + ".time_state.tmst";
 
-    US_Passwd   pw;
-    US_DB2*     dbP = new US_DB2( pw.getPasswd() );
+    auto        db = US_DBProvider::open();
     QStringList query;
     QString     expID;
     int         idExp = 0;
     query << "get_experiment_info_by_runID" << FileName_parsed << QString::number( invID );
-    dbP->query( query );
+    db->query( query );
 
-    if ( dbP->lastErrno() == US_DB2::OK )
+    if ( db->lastErrno() == US_DB2::OK )
     {
-       dbP->next();
-       idExp = dbP->value( 1 ).toInt();
-       US_SimulationParameters::speedstepsFromDB( dbP, idExp, speed_steps );
+       db->next();
+       idExp = db->value( 1 ).toInt();
+       US_SimulationParameters::speedstepsFromDB( db.get(), idExp, speed_steps );
     }
 
-  // Check out whether we need to read TimeState from the DB
-  bool newfile       = US_TimeState::dbSyncToLF( dbP, tmst_fpath, idExp );
+    // Check out whether we need to read TimeState from the DB
+    US_TimeState::dbSyncToLF( db.get(), tmst_fpath, idExp );
 
-  //Get speed info
-  QFileInfo check_file( tmst_fpath );
-  if ( check_file.exists()  &&  check_file.isFile() )
+    //Get speed info
+    QFileInfo check_file( tmst_fpath );
+    if ( check_file.exists() && check_file.isFile() )
     {  // Get speed_steps from an existing timestate file
       simparams.simSpeedsFromTimeState( tmst_fpath );
       simparams.speedstepsFromSSprof();
@@ -3903,6 +3889,7 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
   //Read Solution/Buffer
   density      = DENS_20W;
   viscosity    = VISC_20W;
+  vbar         = TYPICAL_VBAR;
   compress     = 0.0;
   manual       = false;
   QString solID;
@@ -3913,19 +3900,18 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
   QString bvisc = QString::number( viscosity );
   QString bcomp = QString::number( compress );
   QString bmanu = manual ? "1" : "0";
-  QString svbar = QString::number( 0.7200 );
-  bool    bufvl = false;
+  QString svbar = QString::number( vbar );
   QString errmsg;
   qDebug() << "Fem:Upd: (0)svbar" << svbar;
-  
-  bufvl = US_SolutionVals::values( dbP, edata, solID, svbar, bdens,
-				   bvisc, bcomp, bmanu, errmsg );
+
+  const bool bufvl = US_SolutionVals::values( db.get(), edata, solID, svbar, bdens, bvisc, bcomp, bmanu, errmsg );
+
   // Read the solution; when that fails, use the default vbar, which later vbar calculations
   // also use for the cleared solution, since it has no analytes
   const auto read_solution = [&]( bool fromDb )
   {
-     const int     solstat = fromDb ? solution_rec.readFromDB( solID.toInt(), dbP ) : solution_rec.readFromDisk( solID );
-     const QString solerr  = fromDb ? dbP->lastError() : tr( "the solution file could not be read" );
+     const int     solstat = fromDb ? solution_rec.readFromDB( solID.toInt(), db.get() ) : solution_rec.readFromDisk( solID );
+     const QString solerr  = fromDb ? db->lastError() : tr( "the solution file could not be read" );
      if ( solstat != IUS_DB2::OK )
      {
         QMessageBox::warning( this,
@@ -3943,40 +3929,30 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
   //Hardwire compressibility to zero, for now
   bcomp="0.0";
   if ( bufvl )
-    {
-      buffLoaded  = false;
-      buffLoaded  = true;
-      density     = bdens.toDouble();
-      viscosity   = bvisc.toDouble();
-      compress    = bcomp.toDouble();
-      manual      = ( !bmanu.isEmpty()  &&  bmanu == "1" );
-      if ( solID.isEmpty() )
-	{
-	  QMessageBox::warning( this, tr( "Solution/Buffer Fetch" ),
-				tr( "Empty solution ID value!" ) );
-	}
-      
-      else if ( solID.length() < 36  &&  dbP != NULL )
-      {
-         read_solution( true );
-      }
+  {
+     buffLoaded = true;
+     density    = bdens.toDouble();
+     viscosity  = bvisc.toDouble();
+     compress   = bcomp.toDouble();
+     manual     = ( !bmanu.isEmpty() && bmanu == "1" );
+     if ( solID.isEmpty() )
+     {
+        QMessageBox::warning( this, tr( "Solution/Buffer Fetch" ), tr( "Empty solution ID value!" ) );
+     }
+     else
+     {
+        read_solution( solID.length() < 36 );
+     }
 
-      else
-      {
-         read_solution( false );
-      }
-
-      vbar          = solution_rec.commonVbar20;
-      svbar         = QString::number( vbar );
-      
-    }
+     vbar  = solution_rec.commonVbar20;
+     svbar = QString::number( vbar );
+  }
   else
-    {
-      QMessageBox::warning( this, tr( "Solution/Buffer Fetch" ),
-			    errmsg );
-      solution_rec.commonVbar20 = vbar;
-    }
-  
+  {
+     QMessageBox::warning( this, tr( "Solution/Buffer Fetch" ), errmsg );
+     solution_rec.commonVbar20 = vbar;
+  }
+
   ti_noise.count = 0;
   ri_noise.count = 0;
 
@@ -3990,15 +3966,24 @@ void US_Analysis_auto::show_overlay( const QString& triple_stage )
   solution.vbar      = US_Math2::calcCommonVbar( solution_rec, avgTemp );
   
   US_Math2::data_correction( avgTemp, solution );
-  
+
 
   //Load Model (latest ) && noise(s)
-  loadModel( triple_info_map  );
+  // A model that cannot be used ends the overlay as a failed data load does
+  if ( !loadModel( triple_info_map ) )
+  {
+     cancelOverlay();
+     return;
+  }
   progress_msg->setValue( 5 );
   qApp->processEvents();
 
-  //Simulate Model
-  simulateModel();
+  //Simulate Model; Abort in the acceleration message ends the overlay the same way
+  if ( !simulateModel() )
+  {
+     cancelOverlay();
+     return;
+  }
 
 
   // A threaded simulation keeps the progress dialog up until show_results()
@@ -4084,53 +4069,51 @@ void US_Analysis_auto::delete_jobs_at_fitmen( QMap < QString, QString > & triple
       
       if (msg_delete.clickedButton() == Accept_sys)
 	{
-	  //Send signal to autoflowAnalysis record ? 
-	  qDebug() << "DELETION chosen !!";
-	  
-	  US_Passwd pw;
-	  US_DB2    db( pw.getPasswd() );
-	  
-	  // Get the buffer data from the database
-	  if ( db.lastErrno() != US_DB2::OK )
-	    {
-	      QMessageBox::warning( this, tr( "Connection Problem" ),
-				    tr( "Could not connect to database \n" ) +  db.lastError() );
-	      return;
-	    }
+      //Send signal to autoflowAnalysis record ?
+      qDebug() << "DELETION chosen !!";
 
-	  //block triple processing again:
-	  int status_fitmen_unique;
-	  status_fitmen_unique = read_autoflowAnalysisStages( requestID );
-  
-	  qDebug() << "[in delete_fitmen_job(no fitmen_bad_vals)] status_fitmen_unique -- " << status_fitmen_unique ;
-  
-	  if ( !status_fitmen_unique )
-	    {
-	      QMessageBox::information( this,
-					tr( "FITMEN | Triple Analysis already processed" ),
-					tr( "It appears that FITMEN stage has already been OR being processed by "
-					    "a different user from different session. \n\n"
-					    "The program will return to the autoflow runs dialog where "
-					    "you can re-attach to the actual current stage of the run. "));
-	      
-	      
-	      emit analysis_back_to_initAutoflow( );
-	      //emit triple_analysis_processed( );
-	      //close();
-	      return;
-	    }
-	  /****/
-	  
-	  
-	  /** DEBUG **/
-	  // QMap <QString, QString > current_analysis;
-	  // current_analysis = read_autoflowAnalysis_record( &db, requestID );
+      auto db = US_DBProvider::open();
 
-       /* **********/
+      // Get the buffer data from the database
+      if ( db->lastErrno() != US_DB2::OK )
+      {
+         QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + db->lastError() );
+         return;
+      }
 
-       update_autoflowAnalysis_uponDeletion( &db, requestID );
-       //maybe if mwl_channel=true?
-       update_autoflowAnalysis_uponDeletion_other_wvl( &db, requestID_list );
+      //block triple processing again:
+      int status_fitmen_unique;
+      status_fitmen_unique = read_autoflowAnalysisStages( requestID );
+
+      qDebug() << "[in delete_fitmen_job(no fitmen_bad_vals)] status_fitmen_unique -- " << status_fitmen_unique;
+
+      if ( !status_fitmen_unique )
+      {
+         QMessageBox::information( this,
+                                   tr( "FITMEN | Triple Analysis already processed" ),
+                                   tr( "It appears that FITMEN stage has already been OR being processed by "
+                                       "a different user from different session. \n\n"
+                                       "The program will return to the autoflow runs dialog where "
+                                       "you can re-attach to the actual current stage of the run. " ) );
+
+
+         emit analysis_back_to_initAutoflow();
+         //emit triple_analysis_processed( );
+         //close();
+         return;
+      }
+      /****/
+
+
+      /** DEBUG **/
+      // QMap <QString, QString > current_analysis;
+      // current_analysis = read_autoflowAnalysis_record( &db, requestID );
+
+      /* **********/
+
+      update_autoflowAnalysis_uponDeletion( db.get(), requestID );
+      //maybe if mwl_channel=true?
+      update_autoflowAnalysis_uponDeletion_other_wvl( db.get(), requestID_list );
    }
     }
   else
@@ -4171,45 +4154,43 @@ void US_Analysis_auto::delete_jobs_at_fitmen( QMap < QString, QString > & triple
       
       if (msg_delete_bad_vals.clickedButton() == Accept_sys)
 	{
-	  US_Passwd pw;
-	  US_DB2    db( pw.getPasswd() );
-	  
-	  // Get the buffer data from the database
-	  if ( db.lastErrno() != US_DB2::OK )
-	    {
-	      QMessageBox::warning( this, tr( "Connection Problem" ),
-				    tr( "Could not connect to database \n" ) +  db.lastError() );
-	      return;
-	    }
+      auto db = US_DBProvider::open();
 
-	  //block triple processing again:
-	  int status_fitmen_unique;
-	  status_fitmen_unique = read_autoflowAnalysisStages( requestID );
-  
-	  qDebug() << "[in delete_fitmen_job(yes fitmen_bad_vals)] status_fitmen_unique -- " << status_fitmen_unique ;
-  
-	  if ( !status_fitmen_unique )
-	    {
-	      QMessageBox::information( this,
-					tr( "FITMEN | Triple Analysis already processed" ),
-					tr( "It appears that FITMEN stage has already been OR being processed by "
-					    "a different user from different session. \n\n"
-					    "The program will return to the autoflow runs dialog where "
-					    "you can re-attach to the actual current stage of the run. "));
-	      
-	      
-	      emit analysis_back_to_initAutoflow( );
-	      //emit triple_analysis_processed( );
-	      //close();
-	      return;
-	    }
-	  /****/
-	  
-	  
-	  update_autoflowAnalysis_uponDeletion( &db, requestID );
-	  //maybe if mwl_channel=true?
-	  update_autoflowAnalysis_uponDeletion_other_wvl( &db, requestID_list );
-	}
+      // Get the buffer data from the database
+      if ( db->lastErrno() != US_DB2::OK )
+      {
+         QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + db->lastError() );
+         return;
+      }
+
+      //block triple processing again:
+      int status_fitmen_unique;
+      status_fitmen_unique = read_autoflowAnalysisStages( requestID );
+
+      qDebug() << "[in delete_fitmen_job(yes fitmen_bad_vals)] status_fitmen_unique -- " << status_fitmen_unique;
+
+      if ( !status_fitmen_unique )
+      {
+         QMessageBox::information( this,
+                                   tr( "FITMEN | Triple Analysis already processed" ),
+                                   tr( "It appears that FITMEN stage has already been OR being processed by "
+                                       "a different user from different session. \n\n"
+                                       "The program will return to the autoflow runs dialog where "
+                                       "you can re-attach to the actual current stage of the run. " ) );
+
+
+         emit analysis_back_to_initAutoflow();
+         //emit triple_analysis_processed( );
+         //close();
+         return;
+      }
+      /****/
+
+
+      update_autoflowAnalysis_uponDeletion( db.get(), requestID );
+      //maybe if mwl_channel=true?
+      update_autoflowAnalysis_uponDeletion_other_wvl( db.get(), requestID_list );
+   }
     }
       
   //Restart timer:
@@ -4305,16 +4286,14 @@ void US_Analysis_auto::delete_job( const QString& triple_stage )
 	}
       ////////////////////////////////////////////////////////////////////
 
-      US_Passwd pw;
-      US_DB2    db( pw.getPasswd() );
-      
-      // Get the buffer data from the database
-      if ( db.lastErrno() != US_DB2::OK )
-	{
-	  QMessageBox::warning( this, tr( "Connection Problem" ),
-				tr( "Could not connect to database \n" ) +  db.lastError() );
-	  return;
-	}
+   auto db = US_DBProvider::open();
+
+   // Get the buffer data from the database
+   if ( db->lastErrno() != US_DB2::OK )
+   {
+      QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + db->lastError() );
+      return;
+   }
 
       /** DEBUG **/
       // QMap <QString, QString > current_analysis;
@@ -4322,21 +4301,22 @@ void US_Analysis_auto::delete_job( const QString& triple_stage )
 
       /* **********/
 
-      update_autoflowAnalysis_uponDeletion( &db, requestID );
+   update_autoflowAnalysis_uponDeletion( db.get(), requestID );
 
-      // Now, if 2DSA or 2DSA-FM of the representative wvl in the MWL case: DELETE jobs for all other triples in a channel:
-      QString other_chan_triples;
-      if ( Process_2dsafm [ triple_n ] && ( stage_n == "2DSA" || stage_n == "2DSA-FM" ) && mwl_channel )
-	{
-	  update_autoflowAnalysis_uponDeletion_other_wvl( &db, requestID_list );
+   // Now, if 2DSA or 2DSA-FM of the representative wvl in the MWL case: DELETE jobs for all other triples in a channel:
+   QString other_chan_triples;
+   if ( Process_2dsafm[triple_n] && ( stage_n == "2DSA" || stage_n == "2DSA-FM" ) && mwl_channel )
+   {
+      update_autoflowAnalysis_uponDeletion_other_wvl( db.get(), requestID_list );
 
-	  if ( !triple_list_affected. isEmpty() )
-	    other_chan_triples = triple_list_affected.join(",");
-	}
-      
+      if ( !triple_list_affected.isEmpty() )
+      {
+         other_chan_triples = triple_list_affected.join( "," );
+      }
+   }
+
       //Also update autoflowStatus's "analysisCancel" JSON:
-      record_or_update_analysis_cancel_status( &db, triple_n, other_chan_triples, comment_t );
-           
+   record_or_update_analysis_cancel_status( db.get(), triple_n, other_chan_triples, comment_t );
     }
   else if ( msg_delete.clickedButton() == Cancel_sys )
     return;
@@ -4344,7 +4324,7 @@ void US_Analysis_auto::delete_job( const QString& triple_stage )
 }
 
 // slot to update autoflowAnalysis record when DELETE pressed
-void US_Analysis_auto::update_autoflowAnalysis_uponDeletion ( US_DB2* db, const QString& requestID )
+void US_Analysis_auto::update_autoflowAnalysis_uponDeletion( IUS_DB2* db, const QString& requestID )
 {
   // //Update
   // US_Passwd pw;
@@ -4371,7 +4351,7 @@ void US_Analysis_auto::update_autoflowAnalysis_uponDeletion ( US_DB2* db, const 
 }
 
 // slot to update autoflowAnalysis records when DELETE pressed for all other wvl in a channel
-void US_Analysis_auto::update_autoflowAnalysis_uponDeletion_other_wvl ( US_DB2* db, const QStringList& requestID_list )
+void US_Analysis_auto::update_autoflowAnalysis_uponDeletion_other_wvl( IUS_DB2* db, const QStringList& requestID_list )
 {
   if ( db->lastErrno() != US_DB2::OK )
     {
@@ -4426,12 +4406,11 @@ void US_Analysis_auto::update_autoflowAnalysis_statuses (  QMap < QString, QStri
   **********************************************/
  
   //Update autoflowStatus's 'analysis' field: per-channel (reference triple) basis, by whom:
-  US_Passwd pw;
-  US_DB2* dbP = new US_DB2( pw.getPasswd() );
-    
-  record_or_update_analysis_meniscus_status( dbP, triple_curr_key, FMB_changed );
-   
-  
+  auto dbP = US_DBProvider::open();
+
+  record_or_update_analysis_meniscus_status( dbP.get(), triple_curr_key, FMB_changed );
+
+
   // Now update autoflowAnalysis records:
   QStringList requestID_list; 
 
@@ -4447,7 +4426,7 @@ void US_Analysis_auto::update_autoflowAnalysis_statuses (  QMap < QString, QStri
   // --- Before updating autoflowAnalysis records ---
   // --- MAKE sure that ALL original 2DSA stages for other wavelength in a channel (besides representative wvl) are completed
   // --- i.e. are in WAIT status
-  update_autoflowAnalysis_status_at_fitmen( dbP, requestID_list );
+  update_autoflowAnalysis_status_at_fitmen( dbP.get(), requestID_list );
 
   //Restart timer:
   connect(timer_update, &QTimer::timeout, this, &US_Analysis_auto::gui_update);
@@ -4458,7 +4437,10 @@ void US_Analysis_auto::update_autoflowAnalysis_statuses (  QMap < QString, QStri
 
 
 //Keep track on meniscus (or bottom) deviations in FITMEN from the best fit:
-void US_Analysis_auto::record_or_update_analysis_cancel_status( US_DB2* db, QString triple_name, QString other_chan_triples, QString comment_t )
+void US_Analysis_auto::record_or_update_analysis_cancel_status( IUS_DB2* db,
+                                                                QString  triple_name,
+                                                                QString  other_chan_triples,
+                                                                QString  comment_t )
 {
   // Check DB connection
   if ( db->lastErrno() != US_DB2::OK )
@@ -4514,7 +4496,7 @@ void US_Analysis_auto::record_or_update_analysis_cancel_status( US_DB2* db, QStr
 
 
 //Keep track on meniscus (or bottom) deviations in FITMEN from the best fit:
-void US_Analysis_auto::record_or_update_analysis_meniscus_status( US_DB2* db, QString triple_name, QString FMB_changed )
+void US_Analysis_auto::record_or_update_analysis_meniscus_status( IUS_DB2* db, QString triple_name, QString FMB_changed )
 {
   if ( FMB_changed.isEmpty() )
     {
@@ -4604,6 +4586,41 @@ void US_Analysis_auto::triple_analysis_processed ( void )
   emit analysis_back_to_initAutoflow( );
 }
 
+// Stop this attempt locally, preserving the database state for re-attachment.
+void US_Analysis_auto::abort_profile_setup( bool initializing )
+{
+   twodsa_profile_ready = false;
+   in_gui_update        = false;
+   all_processed        = true; // Nothing to poll, so nothing restarts the updates
+   timer_update->stop();
+   disconnect( timer_update, &QTimer::timeout, this, &US_Analysis_auto::gui_update );
+
+   cleanup_velmwl_fit_widget();
+   cleanup_2dsa_widget();
+   sdiag_norm_profile->hide();
+
+   if ( progress_msg_mwlsim )
+   {
+      progress_msg_mwlsim->finish();
+   }
+   if ( progress_msg_2dsa )
+   {
+      progress_msg_2dsa->finish();
+   }
+
+   cAP2_2dsa = US_AnaProfile::AnaProf2DSA();
+   channels_2dsa_approved.clear();
+   channels_2dsa_filenames.clear();
+   protocol_details_at_analysis_2dsa.clear();
+   reset_auto();
+
+   if ( initializing )
+   {
+      emit close_analysissetup_msg();
+   }
+   emit analysis_back_to_initAutoflow();
+}
+
 //reset Analysis GUI: stopping all update processes
 void US_Analysis_auto::reset_analysis_panel_public( )
 {
@@ -4614,21 +4631,19 @@ void US_Analysis_auto::reset_analysis_panel_public( )
 bool US_Analysis_auto::check_fitmen_status( const QString& requestID, const QString& stageName )
 {
   bool status = false;
-  
-  US_Passwd pw;
-  US_DB2    dbP( pw.getPasswd() );
+
+  auto dbP = US_DBProvider::open();
 
   // Get the buffer data from the database
-  if ( dbP.lastErrno() != US_DB2::OK )
-    {
-      QMessageBox::warning( this, tr( "Connection Problem" ),
-			    tr( "Could not connect to database \n" ) +  dbP.lastError() );
-      return status;
-    }
+  if ( dbP->lastErrno() != US_DB2::OK )
+  {
+     QMessageBox::warning( this, tr( "Connection Problem" ), tr( "Could not connect to database \n" ) + dbP->lastError() );
+     return status;
+  }
 
   QMap <QString, QString> analysis_details;
-  
-  analysis_details = read_autoflowAnalysis_record(  &dbP, requestID );
+
+  analysis_details = read_autoflowAnalysis_record( dbP.get(), requestID );
 
   qDebug() << "In check_fitmen 1: -- " << requestID << stageName;
   
@@ -4713,8 +4728,9 @@ bool US_Analysis_auto::check_fitmen_status( const QString& requestID, const QStr
 //reset Analysis GUI: stopping all update processes
 void US_Analysis_auto::reset_analysis_panel( )
 {
-  if ( autoflow_expType != "ABDE" || autoflow_expType == "VELOCITY" )
-    {
+   twodsa_profile_ready = false;
+   if ( autoflow_expType != "ABDE" || autoflow_expType == "VELOCITY" )
+   {
       //Stop  timer if active
       if ( timer_update -> isActive() ) 
 	{
@@ -4735,7 +4751,7 @@ void US_Analysis_auto::reset_analysis_panel( )
                      "substage...";
          cleanup_velmwl_fit_widget();
       }
-    }
+   }
   else
     {
       //add clearing ABDE-norm. GUI when switching btw. runs
@@ -4947,7 +4963,7 @@ void US_Analysis_auto::hide_all( )
 
 
 // Read AutoflowAnalysisRecord
-QMap< QString, QString> US_Analysis_auto::read_autoflowAnalysis_record( US_DB2* db, const QString& requestID )
+QMap<QString, QString> US_Analysis_auto::read_autoflowAnalysis_record( IUS_DB2* db, const QString& requestID )
 {
   QMap <QString, QString> analysis_details;
   
@@ -4993,7 +5009,7 @@ QMap< QString, QString> US_Analysis_auto::read_autoflowAnalysis_record( US_DB2* 
 }
 
 // Read AutoflowAnalysisHistory Record
-QMap< QString, QString> US_Analysis_auto::read_autoflowAnalysisHistory_record( US_DB2* db, const QString& requestID )
+QMap<QString, QString> US_Analysis_auto::read_autoflowAnalysisHistory_record( IUS_DB2* db, const QString& requestID )
 {
   QMap <QString, QString> analysis_details;
   
@@ -5040,7 +5056,7 @@ QMap< QString, QString> US_Analysis_auto::read_autoflowAnalysisHistory_record( U
 }
 
 
-QMap< QString, QString> US_Analysis_auto::get_abdeAnalysis_info( US_DB2* db, const QString& ID )
+QMap<QString, QString> US_Analysis_auto::get_abdeAnalysis_info( IUS_DB2* db, const QString& ID )
 {
   QMap<QString, QString> abdeAnalysis_details;
   
@@ -5062,7 +5078,7 @@ QMap< QString, QString> US_Analysis_auto::get_abdeAnalysis_info( US_DB2* db, con
   return abdeAnalysis_details;
 }
 
-QMap< QString, QString> US_Analysis_auto::get_investigator_info( US_DB2* db, const QString& ID )
+QMap<QString, QString> US_Analysis_auto::get_investigator_info( IUS_DB2* db, const QString& ID )
 {
   QMap<QString, QString> inv_details;
   
@@ -5086,7 +5102,7 @@ QMap< QString, QString> US_Analysis_auto::get_investigator_info( US_DB2* db, con
 }
 
 // set status to COMPLETE && msg text
-void US_Analysis_auto::update_autoflowAnalysis_status_at_fitmen( US_DB2* db, const QStringList& requestID_list )
+void US_Analysis_auto::update_autoflowAnalysis_status_at_fitmen( IUS_DB2* db, const QStringList& requestID_list )
 {
   // // Check DB connection
   // US_Passwd pw;
@@ -5226,9 +5242,8 @@ void US_Analysis_auto::gui_update_temp( )
 //functions for FITMEN_AUTO stage
 void US_Analysis_auto::scan_dbase_auto( QMap <QString, QString> & triple_information )
 {
-   QVector< ModelDesc > mDescrs;   // Vector of model description objects
-   US_Passwd pw;                   // DB password
-   US_DB2 db( pw.getPasswd() );    // DB control
+   QVector<ModelDesc> mDescrs;                    // Vector of model description objects
+   auto               db = US_DBProvider::open(); // DB control
    QStringList query;              // DB query string list
    QStringList mfnams;             // List of FM model fit file names
    QStringList ufnams;             // List of unique model fit file names
@@ -5259,16 +5274,16 @@ void US_Analysis_auto::scan_dbase_auto( QMap <QString, QString> & triple_informa
    query << "get_model_desc_auto" << invID << triple_information[ "filename" ];
    // Make use of the description && '2DSA-FM'
    //query << "get_model_desc" << invID;
-   db.query( query );
+   db->query( query );
 
-   while( db.next() )
+   while ( db->next() )
    {
       ModelDesc mdescr;
-      QString modelID    = db.value( 0 ).toString();
-      QString modelGUID  = db.value( 1 ).toString();
-      QString descript   = db.value( 2 ).toString();
-      QString editGUID   = db.value( 5 ).toString();
-      QString editID     = db.value( 6 ).toString();
+      QString   modelID   = db->value( 0 ).toString();
+      QString   modelGUID = db->value( 1 ).toString();
+      QString   descript  = db->value( 2 ).toString();
+      QString   editGUID  = db->value( 5 ).toString();
+      QString   editID    = db->value( 6 ).toString();
 
       if ( descript.length() == 80 )
       {  // Truncated description:  save ID and skip update for now
@@ -5279,10 +5294,10 @@ DbgLv(1) << "DbSc:     TRUNC: modelID" << modelID << "descr" << descript;
          continue;
       }
 
-      double  variance   = db.value( 3 ).toString().toDouble();
-      double  meniscus   = db.value( 4 ).toString().toDouble();
+      double    variance   = db->value( 3 ).toString().toDouble();
+      double    meniscus   = db->value( 4 ).toString().toDouble();
       double  bottom     = 0.0;
-      QDateTime lmtime   = db.value( 7 ).toDateTime();
+      QDateTime lmtime     = db->value( 7 ).toDateTime();
       lmtime.setTimeZone( QTimeZone::utc() );
       QString ansysID    = descript.section( '.', -2, -2 );
       QString iterID     = ansysID .section( '_', -1, -1 );
@@ -5344,26 +5359,29 @@ DbgLv(1) << "DbSc: tmodels size" << tmodels.size() << "ted sizes"
       QString modelID    = tmodels[ ii ];
       query.clear();
       query << "get_model_info" << modelID;
-      db.query( query );
+      db->query( query );
 
-      if ( db.lastErrno() != US_DB2::OK )  continue;
+      if ( db->lastErrno() != US_DB2::OK )
+      {
+         continue;
+      }
 
-      db.next();
+      db->next();
 
-      QString modelGUID  = db.value( 0 ).toString();
-      QString descript1  = db.value( 1 ).toString();
-      QString contents   = db.value( 2 ).toString();
+      QString modelGUID  = db->value( 0 ).toString();
+      QString descript1  = db->value( 1 ).toString();
+      QString contents   = db->value( 2 ).toString();
       int     jdx        = contents.indexOf( "description=" );
 
       if ( jdx < 1 )  continue;
 
       QString descript   = contents.mid( jdx ).section( '"', 1, 1 );
-      double  variance   = db.value( 3 ).toString().toDouble();
-      double  meniscus   = db.value( 4 ).toString().toDouble();
+      double    variance   = db->value( 3 ).toString().toDouble();
+      double    meniscus   = db->value( 4 ).toString().toDouble();
       QString editGUID   = tedGIDs[ ii ];
       QString editID     = tedIDs [ ii ];
 
-      QDateTime lmtime   = db.value( 6 ).toDateTime();
+      QDateTime lmtime = db->value( 6 ).toDateTime();
       lmtime.setTimeZone( QTimeZone::utc() );
       QString ansysID    = descript.section( '.', -2, -2 );
       QString iterID     = ansysID.section( '_', -1, -1 );
@@ -5424,7 +5442,7 @@ DbgLv(1) << "DbSc:    *FIT* " << descript;
       ModelDesc mdescr   = mDescrs[ jj ];
       QString modelID    = mdescr.modelID;
       US_Model wmodel;
-      wmodel.load( modelID, &db );
+      wmodel.load( modelID, db.get() );
       double bottom      = wmodel.bottom;
 
       if ( bottom < 1.0 )
@@ -5633,11 +5651,9 @@ void US_Analysis_auto::get_editProfile_copy( QMap < QString, QString > & triple_
   /* ALEXEY: we can use only triple_information[ "filename" ] (the editedData table's 'label' filed) 
      to extract all editProfiles for this runID (which is triple_information[ "filename" ] )
    */
-  
-  US_Passwd pw;
-  QString masterpw = pw.getPasswd();
-  US_DB2* db = new US_DB2( masterpw );
-  
+
+  auto                db = US_DBProvider::open();
+
   // To be extracted from editedData table ('filename' field)
   // QMap below - establish correspondence btw EditProfile filename && EditDataID
   // select filename, editedDataID from editedData where label='ISSF-KulkarniJ_NP1-pDNA-D2O-0_091020-run822-2A';
@@ -6245,9 +6261,8 @@ int US_Analysis_auto::read_autoflowAnalysisStages( const QString& requestID )
 {
   int status = 0;
 
-  US_Passwd pw;
-  US_DB2* db = new US_DB2( pw.getPasswd() );
-  
+  auto db = US_DBProvider::open();
+
   if ( db->lastErrno() != US_DB2::OK )
     {
       QMessageBox::warning( this, tr( "Connection Problem" ),
@@ -6270,9 +6285,7 @@ int US_Analysis_auto::read_autoflowAnalysisStages( const QString& requestID )
 void US_Analysis_auto::revert_autoflow_analysis_stages_record( const QString& requestID )
 {
    // Check DB connection
-   US_Passwd pw;
-   QString masterpw = pw.getPasswd();
-   US_DB2* db = new US_DB2( masterpw );
+   auto db = US_DBProvider::open();
 
    if ( db->lastErrno() != US_DB2::OK )
      {
@@ -6793,20 +6806,19 @@ void US_Analysis_auto::update_db_edit( QString edtext, QString efilepath )
    int     esvx     = edtext.indexOf( "\"", elnx ) + 1;
    int     nvch     = edtext.indexOf( "\"", esvx ) - esvx;
    QString edGUID   = edtext.mid( esvx, nvch );
-DbgLv(1) << "updDbEd: edGUID" << edGUID;
+   DbgLv( 1 ) << "updDbEd: edGUID" << edGUID;
 
-   US_Passwd pw;
-   US_DB2 db( pw.getPasswd() );
+   auto        db = US_DBProvider::open();
    QStringList query;
    query << "get_editID" << edGUID;
-   db.query( query );
-   db.next();
-   idEdit           = db.value( 0 ).toString().toInt();
+   db->query( query );
+   db->next();
+   idEdit = db->value( 0 ).toString().toInt();
    DbgLv( 1 ) << "updDbEd: idEdit" << idEdit;
    // How the existing edit is found is unchanged; only the upload is shared.
    QString upload_error;
 
-   if ( US_ConvertIO::uploadEditedDataBlob( &db, idEdit, efilepath, upload_error ) != IUS_DB2::OK )
+   if ( US_ConvertIO::uploadEditedDataBlob( db.get(), idEdit, efilepath, upload_error ) != IUS_DB2::OK )
    {
       qDebug() << tr( "*ERROR* update_db_edit: " ) << upload_error;
       //msg += tr( "*ERROR* update_db_edit: " );
@@ -6982,8 +6994,7 @@ DbgLv(1) << "RmvMod:  ix_setfit lkModx" << ix_setfit << lkModx;
       qDebug() << "FITMEN_AUTO: In remove_models(): invID -- " << invID;
       
       QString   edtID = QString::number( idEdit );
-      US_Passwd pw;
-      US_DB2 db( pw.getPasswd() );
+      auto        db    = US_DBProvider::open();
       QStringList query;
       QStringList modIDs;
 
@@ -6993,35 +7004,38 @@ DbgLv(1) << "RmvMod:  ix_setfit lkModx" << ix_setfit << lkModx;
       else
          query << "get_model_desc" << invID;
 
-DbgLv(1) << "RmvMod:  idEdit" << idEdit << "query" << query;
-      db.query( query );
+      DbgLv( 1 ) << "RmvMod:  idEdit" << idEdit << "query" << query;
+      db->query( query );
 
-      while( db.next() )
+      while ( db->next() )
       {
-         QString modelID    = db.value( 0 ).toString();
-         QString descript   = db.value( 2 ).toString();
-         QString runID      = descript.section( '.',  0, -4 );
+         QString modelID  = db->value( 0 ).toString();
+         QString descript = db->value( 2 ).toString();
+         QString runID    = descript.section( '.', 0, -4 );
          if ( runID == srchRun )
          {
             modIDs << modelID;
          }
       }
 
-DbgLv(1) << "RmvMod:  modIDs size" << modIDs.size();
+      DbgLv( 1 ) << "RmvMod:  modIDs size" << modIDs.size();
       for ( int ii = 0; ii < modIDs.size(); ii++ )
       {
          QString modelID    = modIDs.at( ii );
          query.clear();
          query << "get_model_info" << modelID;
-         db.query( query );
+         db->query( query );
 
-         if ( db.lastErrno() != US_DB2::OK )  continue;
+         if ( db->lastErrno() != US_DB2::OK )
+         {
+            continue;
+         }
 
-         db.next();
+         db->next();
 
-         QString modelGUID  = db.value( 0 ).toString();
-         QString descript1  = db.value( 1 ).toString();
-         QString contents   = db.value( 2 ).toString();
+         QString modelGUID      = db->value( 0 ).toString();
+         QString descript1      = db->value( 1 ).toString();
+         QString contents       = db->value( 2 ).toString();
          int jdtx           = contents.indexOf( "description=" );
 
          if ( jdtx < 1 )  continue;
@@ -7038,8 +7052,8 @@ DbgLv(1) << "RmvMod:  descript" << descript << "msetBase" << msetBase << "ii" <<
             continue;
          }
 
-         double  variance   = db.value( 3 ).toString().toDouble();
-         double  meniscus   = db.value( 4 ).toString().toDouble();
+         double  variance   = db->value( 3 ).toString().toDouble();
+         double  meniscus   = db->value( 4 ).toString().toDouble();
          QString runID      = descript.section( '.',  0, -4 );
          QString tripID     = descript.section( '.', -3, -3 );
          QString anRunID    = descript.section( '.', -2, -2 );
@@ -7309,8 +7323,7 @@ DbgLv(1) << "RmvMod: nlrmod ndrmod nlrnoi ndrnoi nlnois ndnois"
 
       if ( rmv_mdls )
       {
-         US_Passwd pw;
-         US_DB2* dbP = db_upd ? new US_DB2( pw.getPasswd() ) : NULL;
+         std::unique_ptr<IUS_DB2> dbP = db_upd ? US_DBProvider::open() : nullptr;
 
          QStringList query;
          QString recID;
@@ -7349,8 +7362,7 @@ else DbgLv(1) << "     DB record deleted";
 
          if ( dbP != NULL )
          {
-            delete dbP;
-            dbP   = NULL;
+            dbP.reset();
          }
 
          for ( int ii = 0; ii < rnoiIDs.size(); ii++ )
@@ -7515,8 +7527,7 @@ DbgLv(1) << "NIE:     noiFname" << noiFname;
 
    if ( db_upd )
    {
-      US_Passwd pw;
-      US_DB2 db( pw.getPasswd() );
+      auto        db = US_DBProvider::open();
       QStringList nIDs;
       
       //QString invID = QString::number( US_Settings::us_inv_ID() );
@@ -7526,12 +7537,12 @@ DbgLv(1) << "NIE:     noiFname" << noiFname;
 
       query.clear();
       query << "all_editedDataIDs" << invID;
-      db.query( query );
+      db->query( query );
 
-      while( db.next() )
+      while ( db->next() )
       {
-         QString edtID    = db.value( 0 ).toString();
-         QString edtName  = db.value( 2 ).toString();
+         QString edtID   = db->value( 0 ).toString();
+         QString edtName = db->value( 2 ).toString();
 
          if ( edtName.startsWith( srchRun )  &&
               edtName.endsWith(   srchTrip ) )
@@ -7552,13 +7563,13 @@ if ( edtIDs.size() > 0 ) DbgLv(1) << "NIE: edtName0" << edtNams[0];
       else
          query << "get_noise_desc" << invID;
 
-      db.query( query );
+      db->query( query );
 
-      while( db.next() )
+      while ( db->next() )
       {
-         QString noiID    = db.value( 0 ).toString();
-         QString edtID    = db.value( 2 ).toString();
-DbgLv(1) << "NIE:  noiID edtID" << noiID << edtID;
+         QString noiID = db->value( 0 ).toString();
+         QString edtID = db->value( 2 ).toString();
+         DbgLv( 1 ) << "NIE:  noiID edtID" << noiID << edtID;
 
          if ( edtIDs.contains( edtID ) )
             nIDs << noiID;
@@ -7569,9 +7580,11 @@ DbgLv(1) << "NIE: nIDs-size" << nIDs.size() << "msetBase" << msetBase;
       {
          QString noiID      = nIDs[ ii ];
          US_Noise noise;
-      
-         if ( noise.load( noiID, &db ) != US_DB2::OK )
-            continue;    // Can't use if can't load
+
+         if ( noise.load( noiID, db.get() ) != US_DB2::OK )
+         {
+            continue; // Can't use if can't load
+         }
 
          QString noiDesc    = noise.description;
 DbgLv(1) << "NIE:  ii noiID noiDesc" << ii << noiID << noiDesc;

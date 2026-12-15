@@ -1,7 +1,7 @@
 //! \file us_auto_noise.cpp
 #include "us_auto_noise.h"
 #include "us_db2.h"
-#include "us_passwd.h"
+#include "us_db_provider.h"
 #include "us_settings.h"
 
 #include <QApplication>
@@ -21,10 +21,16 @@ bool US_AutoNoise::load( QWidget*                      parent,
                          US_DataIO::EditedData*        edata,
                          US_Model&                     model,
                          US_Noise&                     ti_noise,
-                         US_Noise&                     ri_noise )
+                         US_Noise&                     ri_noise,
+                         QString*                      problem )
 {
    US_AutoNoise noise( parent, invID, edata, model, ti_noise, ri_noise );
-   return noise.loadNoises( triple_information );
+   const bool   loaded = noise.loadNoises( triple_information );
+   if ( problem != nullptr )
+   {
+      *problem = noise.problem;
+   }
+   return loaded;
 }
 
 US_AutoNoise::US_AutoNoise( QWidget*               parent,
@@ -45,8 +51,7 @@ US_AutoNoise::US_AutoNoise( QWidget*               parent,
 
 bool US_AutoNoise::loadNoises( const QMap<QString, QString>& triple_information )
 {
-   US_Passwd               pw;
-   std::unique_ptr<US_DB2> db( new US_DB2( pw.getPasswd() ) );
+   auto db = US_DBProvider::open();
 
    if ( db->lastErrno() != US_DB2::OK )
    {
@@ -64,10 +69,8 @@ bool US_AutoNoise::loadNoises( const QMap<QString, QString>& triple_information 
 
    DbgLv( 1 ) << "In loadNoises() Query: " << query;
 
-   int latest_update_time_ti = 1e100;
-   int latest_update_time_ri = 1e100;
-   int nID_ti                = 0;
-   int nID_ri                = 0;
+   US_NewestRecord newest_ti;
+   US_NewestRecord newest_ri;
 
    while ( db->next() )
    {
@@ -75,32 +78,18 @@ bool US_AutoNoise::loadNoises( const QMap<QString, QString>& triple_information 
       QString   noiseType = db->value( 1 ).toString();
       QDateTime date      = db->value( 2 ).toDateTime();
 
-      QDateTime now = QDateTime::currentDateTime();
-
-      DbgLv( 1 ) << "Noises: noiseID, noiseType, date -- " << noiseID << noiseType << date;
-
       if ( noiseType.contains( "ti_" ) )
       {
-         int time_to_now = date.secsTo( now );
-         if ( time_to_now < latest_update_time_ti )
-         {
-            latest_update_time_ti = time_to_now;
-
-            nID_ti = noiseID;
-         }
+         newest_ti.offer( noiseID, date );
       }
       if ( noiseType.contains( "ri_" ) )
       {
-         int time_to_now = date.secsTo( now );
-         if ( time_to_now < latest_update_time_ri )
-         {
-            latest_update_time_ri = time_to_now;
-
-            nID_ri = noiseID;
-         }
+         newest_ri.offer( noiseID, date );
       }
    }
 
+   int nID_ti = newest_ti.id();
+   int nID_ri = newest_ri.id();
 
    // A model without its own noise (like -MC) uses the latest noise of a
    // prior model of the edit (like -IT), as US_LoadableNoise::count_noise()
@@ -194,8 +183,7 @@ void US_AutoNoise::loadNoises_whenAbsent()
 
    if ( nenois > 0 )
    { // There is/are noise(s):  ask user if she wants to load
-      US_Passwd               pw;
-      std::unique_ptr<US_DB2> dbP( new US_DB2( pw.getPasswd() ) );
+      auto dbP = US_DBProvider::open();
 
       if ( nenois > 1 && noisdf == 0 )
       { // Noise exists and noise-dialog flag set to "Auto-load"
@@ -303,8 +291,9 @@ int US_AutoNoise::count_noise_auto( QStringList& mieGUIDs, QStringList& nieGUIDs
    {
       if ( !mieGUIDs.removeOne( modelGUID ) )
       {
-         qDebug( "*ERROR* Loaded/Latest model not in model-in-edit list!" );
-         QApplication::restoreOverrideCursor();
+         problem = tr( "The model is not among the models with noise for this edit, so no noise was "
+                       "loaded. Residuals and RMSD are calculated without noise." );
+         qWarning().noquote() << "US_AutoNoise:" << problem;
          return 0;
       }
 
@@ -365,9 +354,8 @@ int US_AutoNoise::count_noise_auto( QStringList& mieGUIDs, QStringList& nieGUIDs
          QString   noiID = nieGUIDs.at( 0 ).section( ":", 0, 0 );
          US_Noise  i_noise;
 
-         US_Passwd pw;
-         US_DB2    db( pw.getPasswd() );
-         i_noise.load( true, noiID, &db );
+         auto      db = US_DBProvider::open();
+         i_noise.load( true, noiID, db.get() );
 
          double datmin = edata->value( 0, 0 );
          double datmax = datmin;
@@ -478,19 +466,18 @@ int US_AutoNoise::id_list_db_auto( QString daEditGUID )
 {
    QStringList query;
 
-   US_Passwd   pw;
-   US_DB2      db( pw.getPasswd() );
+   auto        db = US_DBProvider::open();
 
-   if ( db.lastErrno() != US_DB2::OK )
+   if ( db->lastErrno() != US_DB2::OK )
    {
       return 0;
    }
 
    query.clear();
    query << "get_editID" << daEditGUID;
-   db.query( query );
-   db.next();
-   QString daEditID = db.value( 0 ).toString();
+   db->query( query );
+   db->next();
+   QString daEditID = db->value( 0 ).toString();
    DbgLv( 1 ) << "LaNoi:idlDB:  daEdit ID GUID" << daEditID << daEditGUID;
 
    noiIDs.clear();
@@ -507,33 +494,33 @@ int US_AutoNoise::id_list_db_auto( QString daEditGUID )
    // Build noise, edit, model ID lists for all noises
    query.clear();
    query << "get_noise_desc_by_editID" << QString::number( invID ) << daEditID;
-   db.query( query );
+   db->query( query );
 
-   while ( db.next() )
+   while ( db->next() )
    { // Accumulate lists from noise records
-      noiEdID = db.value( 2 ).toString();
+      noiEdID = db->value( 2 ).toString();
 
-      noiIDs << db.value( 1 ).toString();
-      noiTypes << db.value( 4 ).toString();
-      noiMoIDs << db.value( 5 ).toString();
+      noiIDs << db->value( 1 ).toString();
+      noiTypes << db->value( 4 ).toString();
+      noiMoIDs << db->value( 5 ).toString();
    }
 
    DbgLv( 1 ) << "LaNoi:idlDB: noiTypes size" << noiTypes.size();
    // Build model, edit ID lists for all models
    query.clear();
    query << "get_model_desc_by_editID" << QString::number( invID ) << daEditID;
-   db.query( query );
+   db->query( query );
 
-   while ( db.next() )
+   while ( db->next() )
    { // Accumulate from db desc entries matching noise model IDs
-      QString modGUID = db.value( 1 ).toString();
-      QString modEdID = db.value( 6 ).toString();
+      QString modGUID = db->value( 1 ).toString();
+      QString modEdID = db->value( 6 ).toString();
 
       if ( noiMoIDs.contains( modGUID ) && modEdID == daEditID )
       { // Only list models that have associated noise and match edit
          modIDs << modGUID;
-         modDescs << db.value( 2 ).toString();
-         modEdIDs << db.value( 5 ).toString();
+         modDescs << db->value( 2 ).toString();
+         modEdIDs << db->value( 5 ).toString();
       }
    }
    DbgLv( 1 ) << "LaNoi:idlDB: modDescs size" << modDescs.size();
