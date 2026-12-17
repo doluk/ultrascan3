@@ -971,3 +971,178 @@ TEST_F( TestUSMathBF, EmptyBaseComponentsDoesNotProduceNaN )
    EXPECT_TRUE( std::isfinite( visc ) );
    EXPECT_TRUE( std::isfinite( conc ) );
 }
+
+// The table's time steps stay bounded in runs beyond 10 hours, and
+//  interpolating between its scans gives the direct evaluation (after 5000 s
+//  the step grew by 5 % per scan, to more than 2000 s)
+TEST_F( TestUSMathBF, LongRunTimeStepBoundedBeyondTenHours )
+{
+   US_CosedComponent sucrose;
+   sucrose.name          = "Sucrose";
+   sucrose.conc          = 0.5;
+   sucrose.overlaying    = false;
+   sucrose.s_coeff       = 0.0;
+   sucrose.d_coeff       = 4.5e-6;
+   sucrose.vbar          = 0.61;
+   sucrose.dens_coeff[0] = BASE_DENS;
+   sucrose.visc_coeff[0] = BASE_VISC;
+   sucrose.dens_coeff[2] = 0.13;
+   sucrose.visc_coeff[2] = 0.25;
+
+   struct LongRun
+   {
+         const char*              label;
+         QList<US_CosedComponent> comps;
+         double                   max_dt; // s
+         double                   conc;   // M, of the gradient component
+   };
+   const LongRun runs[]   = { { "H2O on D2O", components(), 200.0, 55.51 },
+                              { "lower sucrose", QList<US_CosedComponent>() << components()[1] << sucrose, 650.0, 0.5 } };
+   const double  radii[3] = { 6.12, 6.25, 6.6 };
+
+   for ( const LongRun& run : runs )
+   {
+      SCOPED_TRACE( run.label );
+      QList<US_CosedComponent>          comps = run.comps;
+      US_Math_BF::Band_Forming_Gradient bfg( MENISCUS, BOTTOM, VOLUME, comps, PATHLEN, ANGLE );
+      bfg.get_eigenvalues();
+
+      US_SimulationParameters sp;
+      US_DataIO::RawData      raw;
+      makeRun( MENISCUS, 54000.0, sp, raw );
+      bfg.calculate_gradient( sp, &raw );
+      ASSERT_GT( bfg.dens_bfg_data.scanCount(), 50 );
+
+      // The largest step, and the interval midpoints of the last 5 hours
+      double              max_dt = 0.0;
+      std::vector<double> midpoints;
+      for ( int ss = 1; ss < bfg.dens_bfg_data.scanCount(); ss++ )
+      {
+         const double t0  = bfg.dens_bfg_data.scanData[ss - 1].seconds;
+         const double t1  = bfg.dens_bfg_data.scanData[ss].seconds;
+         const double mid = 0.5 * ( t0 + t1 );
+         max_dt           = qMax( max_dt, t1 - t0 );
+         if ( mid >= 36000.0 && mid <= 54000.0 )
+         {
+            midpoints.push_back( mid );
+         }
+      }
+      EXPECT_LE( max_dt, run.max_dt );
+      ASSERT_FALSE( midpoints.empty() );
+
+      for ( size_t kk = 0; kk < 6; kk++ )
+      {
+         const double tt      = midpoints[kk * ( midpoints.size() - 1 ) / 5];
+         double       dens[3] = { bfg.base_density, bfg.base_density, bfg.base_density };
+         double       visc[3] = { bfg.base_viscosity, bfg.base_viscosity, bfg.base_viscosity };
+         double       conc[3] = { 0.0, 0.0, 0.0 };
+         bfg.interpolateCCodiff( 3, radii, tt, 293.15, dens, visc, conc );
+         for ( int ii = 0; ii < 3; ii++ )
+         {
+            double direct_dens, direct_visc, direct_conc;
+            EXPECT_TRUE( bfg.calc_dens_visc( radii[ii], tt, 293.15, direct_dens, direct_visc, direct_conc ) );
+            EXPECT_NEAR( conc[ii], direct_conc, 5.0e-4 * run.conc ) << "t " << tt << " x " << radii[ii];
+            EXPECT_NEAR( dens[ii], direct_dens, 1.0e-5 ) << "t " << tt << " x " << radii[ii];
+         }
+      }
+   }
+}
+
+// calc_comp_conc() of a component as listed in the buffer, not as split into
+//  layer excesses, gives the component's total concentration
+TEST_F( TestUSMathBF, CalcCompConcMatchesLowerAndSplitComponents )
+{
+   const US_CosedComponent d2o = components()[1];
+
+   US_CosedComponent       lo;
+   lo.name              = "NaCl";
+   lo.conc              = 0.1;
+   lo.overlaying        = false;
+   lo.s_coeff           = 0.0;
+   lo.d_coeff           = 1.5e-5;
+   lo.vbar              = 1.0;
+   lo.dens_coeff[0]     = BASE_DENS;
+   lo.visc_coeff[0]     = BASE_VISC;
+   lo.dens_coeff[2]     = 0.04;
+   US_CosedComponent up = lo;
+   up.conc              = 0.5;
+   up.overlaying        = true;
+
+   // 0.5 M in the overlay on 0.1 M in the lower solution
+   QList<US_CosedComponent>          split_comps = QList<US_CosedComponent>() << d2o << up << lo;
+   US_Math_BF::Band_Forming_Gradient split_bfg( MENISCUS, BOTTOM, VOLUME, split_comps, PATHLEN, ANGLE );
+   split_bfg.get_eigenvalues();
+
+   const double points[2][2] = { { 6.15, 0.5 }, { 6.25, 600.0 } };
+   for ( const auto& pp : points )
+   {
+      double dens, visc, true_conc;
+      ASSERT_TRUE( split_bfg.calc_dens_visc( pp[0], pp[1], 293.15, dens, visc, true_conc ) );
+      EXPECT_NEAR( split_bfg.calc_comp_conc( pp[0], pp[1], 293.15, up ), true_conc, 1.0e-12 )
+         << "overlay entry, x " << pp[0] << " t " << pp[1];
+      EXPECT_NEAR( split_bfg.calc_comp_conc( pp[0], pp[1], 293.15, lo ), true_conc, 1.0e-12 )
+         << "lower entry, x " << pp[0] << " t " << pp[1];
+   }
+
+   // The same concentration in both layers is that concentration everywhere,
+   //  with and without a density increment
+   US_CosedComponent nacl_lo = lo;
+   nacl_lo.conc              = 0.15;
+   US_CosedComponent nacl_up = nacl_lo;
+   nacl_up.overlaying        = true;
+
+   US_CosedComponent nop_lo = lo;
+   nop_lo.name              = "KCl";
+   nop_lo.conc              = 0.2;
+   nop_lo.dens_coeff[2]     = 0.0;
+   US_CosedComponent nop_up = nop_lo;
+   nop_up.overlaying        = true;
+
+   QList<US_CosedComponent>          eq_comps = QList<US_CosedComponent>() << d2o << nacl_up << nacl_lo << nop_up << nop_lo;
+   US_Math_BF::Band_Forming_Gradient eq_bfg( MENISCUS, BOTTOM, VOLUME, eq_comps, PATHLEN, ANGLE );
+   eq_bfg.get_eigenvalues();
+
+   EXPECT_NEAR( eq_bfg.calc_comp_conc( 6.15, 600.0, 293.15, nacl_up ), 0.15, 1.0e-12 );
+   EXPECT_NEAR( eq_bfg.calc_comp_conc( 6.15, 600.0, 293.15, nacl_lo ), 0.15, 1.0e-12 );
+   EXPECT_NEAR( eq_bfg.calc_comp_conc( 6.15, 600.0, 293.15, nop_up ), 0.2, 1.0e-12 );
+   EXPECT_NEAR( eq_bfg.calc_comp_conc( 6.15, 600.0, 293.15, nop_lo ), 0.2, 1.0e-12 );
+}
+
+// Gradients whose tables end at different times differ, whichever side of ==
+//  each is on
+TEST_F( TestUSMathBF, OperatorEqualsIsSymmetricAcrossTableDurations )
+{
+   US_Math_BF::Band_Forming_Gradient g600  = makeGradient();
+   US_Math_BF::Band_Forming_Gradient g1500 = makeGradient();
+
+   US_SimulationParameters           sp600;
+   US_DataIO::RawData                raw600;
+   makeRun( MENISCUS, 600.0, sp600, raw600 );
+   EXPECT_TRUE( g600.calculate_gradient( sp600, &raw600 ) );
+
+   US_SimulationParameters sp1500;
+   US_DataIO::RawData      raw1500;
+   makeRun( MENISCUS, 1500.0, sp1500, raw1500 );
+   EXPECT_TRUE( g1500.calculate_gradient( sp1500, &raw1500 ) );
+
+   // operator== reads the last scan of each table
+   ASSERT_GT( g600.dens_bfg_data.scanCount(), 0 );
+   ASSERT_GT( g1500.dens_bfg_data.scanCount(), 0 );
+
+   EXPECT_TRUE( g600 == g600 );
+   EXPECT_FALSE( g600 == g1500 );
+   EXPECT_FALSE( g1500 == g600 );
+   EXPECT_EQ( g600 == g1500, g1500 == g600 );
+
+   US_Math_BF::Band_Forming_Gradient empty_a;
+   US_Math_BF::Band_Forming_Gradient empty_b;
+   EXPECT_TRUE( empty_a == empty_b );
+   EXPECT_FALSE( empty_a == g600 );
+   EXPECT_FALSE( g600 == empty_a );
+
+   US_Math_BF::Band_Forming_Gradient no_table_a = makeGradient();
+   US_Math_BF::Band_Forming_Gradient no_table_b = makeGradient();
+   EXPECT_TRUE( no_table_a == no_table_b );
+   EXPECT_FALSE( no_table_a == g600 );
+   EXPECT_FALSE( g600 == no_table_a );
+}

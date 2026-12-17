@@ -453,7 +453,6 @@ US_Math_BF::Band_Forming_Gradient& US_Math_BF::Band_Forming_Gradient::operator=(
       return *this;
    }
    is_empty          = bfg.is_empty;
-   key               = bfg.key;
    meniscus          = bfg.meniscus;
    bottom            = bfg.bottom;
    overlay_volume    = bfg.overlay_volume;
@@ -488,151 +487,6 @@ US_Math_BF::Band_Forming_Gradient& US_Math_BF::Band_Forming_Gradient::operator=(
       eigen_mutex = std::make_shared<QMutex>();
    }
    return *this;
-}
-
-US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const US_SimulationParameters& sim_params,
-                                                         US_DataIO::EditedData *editedData, US_Buffer *buffer):
-   meniscus(sim_params.meniscus), bottom(sim_params.bottom),
-   overlay_volume(sim_params.band_volume),
-   cp_pathlen(sim_params.cp_pathlen), cp_angle(sim_params.cp_angle),
-   cosed_component(buffer->cosed_component) {
-   eigenvalues.clear();
-   base_comps.clear();
-   upper_comps.clear();
-   lower_comps.clear();
-   cache_id = next_cache_id();
-   eigen_mutex                            = std::make_shared<QMutex>();
-   mode_cutoff                            = 50.0;
-   dbg_level = US_Settings::us_debug();
-   base_density = 0.0;
-   base_viscosity = 0.0;
-   double base = sq(meniscus) + overlay_volume * 360.0 / (cp_angle * cp_pathlen * M_PI);
-   overlay_thickness = sqrt(base) - meniscus;
-   total_volume = M_PI * cp_pathlen * cp_angle / 360 * (sq(bottom) - sq(meniscus));
-   lower_volume = M_PI * cp_pathlen * cp_angle / 360 * (sq(bottom) - sq(meniscus + overlay_thickness));
-   Nx = 0;
-   dt = 0.0;
-   const US_Math_BF::CosedPartition part  = US_Math_BF::partition_cosed_components( buffer->cosed_component );
-   base_comps                             = part.base_comps;
-   upper_comps                            = part.upper_comps;
-   lower_comps                            = part.lower_comps;
-   base_density                           = part.base_density;
-   base_viscosity                         = part.base_viscosity;
-   DbgLv(1) << "Constructor BFG finished bc uc lc" << base_comps.count() << upper_comps.count() << lower_comps.count();
-   DbgLv(1) << "Constructor BFG finished bd bv" << base_density << base_viscosity << cp_angle;
-
-   is_empty = false;
-   simparms = sim_params;
-   // try to load the gradient data from the disk
-   key = editedData->runID
-         + "." + editedData->cell + "." + editedData->channel + "."
-         +  QString::number(simparms.band_volume) + "." + buffer->bufferID +
-         "." + QString::number(simparms.meniscus) + "." + QString::number(simparms.bottom);
-   QDir        resultDir( US_Settings::resultDir() );
-   QString dens_file = resultDir.filePath( key + ".dens.auc" );
-   US_DataIO::RawData dens;
-   US_DataIO::readRawData(dens_file, dens );
-   QString visc_file = resultDir.filePath( key + ".visc.auc" );
-   US_DataIO::RawData visc;
-   US_DataIO::readRawData(dens_file, visc );
-   QString conc_file = resultDir.filePath( key + ".conc.auc" );
-   US_DataIO::RawData conc;
-   US_DataIO::readRawData(dens_file, conc );
-   if (dens.pointCount() == 0 || visc.pointCount() == 0 || conc.pointCount() == 0){
-      is_empty = true;
-   }
-   else{
-      load_data(&dens, &visc, &conc);
-   }
-}
-
-QString US_Math_BF::Band_Forming_Gradient::readGradientDataFromDB(const QString& load_key,
-                                                                  QString& dir,
-                                                                  IUS_DB2* db ) const
-{
-   const QString runID = load_key.split('.')[0];
-   const QString p_cell = load_key.split('.')[1];
-   const QString channel = load_key.split('.')[2];
-   QString experimentID;
-   const QString bandVolume = load_key.split('.')[3];
-   const QString bufferID = load_key.split('.')[4];
-   const QString p_meniscus = load_key.split('.')[5];
-   const QString p_bottom = load_key.split('.')[6];
-
-   if (db != nullptr){
-      QStringList q;
-      q << "get_experiment_info_by_runID" << runID;
-      db->query(q);
-      if (db->next()){
-         experimentID = QString::number(db->value(1).toInt());
-      }
-   }
-   QStringList gradient_types = {"dens", "visc", "conc"};
-      foreach (QString type, gradient_types) {
-         QString filename = dir + "/" + load_key + "." + type + ".auc";
-         // Get the rawDataID's that correspond to this experiment
-         qDebug() << " rRDD: build raw list";
-         QStringList q("get_gradientDataID_from_expcellchannelbuffer");
-         q << experimentID << p_cell << channel << bandVolume << bufferID << p_meniscus << p_bottom << "0" << type;
-         db->query(q);
-
-         QStringList rawDataIDs;
-         QStringList filenames;
-
-         while (db->next()) {
-            rawDataIDs << db->value(0).toString();
-            filenames << db->value(2).toString();
-         }
-
-         if (rawDataIDs.size() < 1)
-         {
-            return ("There were no auc files found in the database.");
-         }
-
-         // Set a working directory and create it if necessary
-         dir = US_Settings::resultDir() + "/" + runID;
-
-         const QDir work(US_Settings::resultDir());
-         if (!work.exists(runID))
-         {
-            if (!work.mkdir(runID))
-            {
-               return ("Could not create directory: " + dir);
-            }
-         }
-
-         // Read the auc files to disk
-         qDebug() << " rRDD: read BlobFromDB (loop)";
-         QString error = QString("");
-         for (int i = 0; i < rawDataIDs.size(); i++) {
-            QString f = dir + "/" + filenames[i];
-            const int readStatus = db->readBlobFromDB(f, QString("download_gradientData"),
-                                                rawDataIDs[i].toInt());
-
-            if (readStatus == IUS_DB2::DBERROR) {
-               error += "Error processing file: " + f + "\n" +
-                        "Could not open file or no data \n";
-            } else if (readStatus != IUS_DB2::OK) {
-               error += "Error returned processing file: " + f + "\n" +
-                        db->lastError() + "\n";
-            }
-         }
-
-         // If we can't even read the files, we should just stop here
-         if (error != QString(""))
-         {
-            return (error);
-         }
-
-
-         if (error != QString(""))
-         {
-            return (error);
-         }
-
-         return ("");
-      }
-   return ("");
 }
 
 void US_Math_BF::Band_Forming_Gradient::load_data( const US_DataIO::RawData *dens, const US_DataIO::RawData *visc,
@@ -794,7 +648,34 @@ double US_Math_BF::Band_Forming_Gradient::calc_comp_conc(const double &x, const 
          return comp_conc( ci, x, t, temp );
       }
    }
-   // Not a gradient component: the same expansion, without the weight cache
+   // An entry as listed in the buffer, not as split into layer excesses
+   if ( cosed_comp.s_coeff == 0.0 )
+   {
+      for ( int ci = 0; ci < n_comp; ci++ )
+      {
+         if ( gradient_comp( ci ).name == cosed_comp.name )
+         {
+            return comp_conc( ci, x, t, temp );
+         }
+      }
+      // Not in the gradient: uniform in the cell, or a base that stays below
+      const CosedPartition part = US_Math_BF::partition_cosed_components( cosed_component );
+      for ( const US_CosedComponent& eq : part.equal_comps )
+      {
+         if ( eq.name == cosed_comp.name )
+         {
+            return eq.conc;
+         }
+      }
+      for ( const US_CosedComponent& bc : part.base_comps )
+      {
+         if ( bc.name == cosed_comp.name )
+         {
+            return ( x > meniscus + overlay_thickness ) ? bc.conc : 0.0;
+         }
+      }
+   }
+   // Not a component of this gradient: the same expansion, without the weight cache
    if ( cosed_comp.conc == 0.0 )
    {
       return cosed_comp.concentration_offset;
@@ -949,7 +830,10 @@ bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
 bool
 US_Math_BF::Band_Forming_Gradient::calculate_gradient(
    US_SimulationParameters sim_params,US_DataIO::RawData* editedData) {
-
+   if ( editedData == nullptr || editedData->scanData.isEmpty() )
+   {
+      return false;
+   }
    simparms = std::move(sim_params);
    int bfg_idx = 1;
    QVector<double> x_values;
@@ -986,6 +870,16 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
    //  and the steps need a finite size all the same)
    dt = ( max_D > 0.0 ) ? qMax(simparms.radial_resolution*simparms.radial_resolution / 6 / max_D, 5.0) : 5.0;
    DbgLv(2) << "max D " << max_D << "; dt " << dt;
+   // Bound the grown steps: the slowest mode decays by at most exp(-0.02) per
+   //  step at the warmest scan, and no step exceeds 600 s (unless dt does)
+   const double beta1     = !eigenvalues.isEmpty() ? eigenvalues.first() : M_PI / ( bottom - meniscus );
+   double       max_scale = 1.0;
+   for ( const US_DataIO::Scan& scan : editedData->scanData )
+   {
+      max_scale = qMax( max_scale, diffusion_scale( scan.temperature ) );
+   }
+   const double max_step =
+      ( max_D > 0.0 && beta1 > 0.0 ) ? qMax( dt, qMin( 0.02 / ( max_scale * max_D * sq( beta1 ) ), 600.0 ) ) : 600.0;
    dens_bfg_data.scanData.clear();
    visc_bfg_data.scanData.clear();
    conc_bfg_data.scanData.clear();
@@ -1083,8 +977,9 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
       }else if (runtime > 300){
          dt_scaling += dt*0.05;
       }
+      dt_scaling = qMin( dt_scaling, max_step - dt );
       DbgLv( 3 ) << "BFG:CG: scan dt dt_scaling runtime" << scan_count << dt << dt_scaling << runtime;
-      runtime += (dt + dt_scaling);
+      runtime += qMin( dt + dt_scaling, max_step );
       scan_count++;
    }
 
@@ -1228,7 +1123,7 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
       DbgLv(2) << "  ( range of" << c_diff << "=" << c_diff_percent << " percent of mean )";
    }
    is_empty = false;
-   return false;
+   return true;
 }
 
 void
@@ -1445,173 +1340,18 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient() {
 }
 
 bool US_Math_BF::Band_Forming_Gradient::operator==(const US_Math_BF::Band_Forming_Gradient & bfg) const {
-   if (cosed_component != bfg.cosed_component ||
-       meniscus != bfg.meniscus ||
-       bottom != bfg.bottom ||
-       abs(overlay_volume - bfg.overlay_volume) > GSL_ROOT5_DBL_EPSILON ||
-       abs( cp_pathlen - bfg.cp_pathlen) > GSL_ROOT5_DBL_EPSILON ||
-       abs( cp_angle - bfg.cp_angle) > GSL_ROOT5_DBL_EPSILON ||
-       simparms.radial_resolution != bfg.simparms.radial_resolution ||
-       simparms.temperature != bfg.simparms.temperature ||
-       dens_bfg_data.scanData.constLast().seconds > bfg.dens_bfg_data.scanData.constLast().seconds)
+   if ( cosed_component != bfg.cosed_component || is_empty != bfg.is_empty || meniscus != bfg.meniscus || bottom != bfg.bottom ||
+        std::fabs( overlay_volume - bfg.overlay_volume ) > GSL_ROOT5_DBL_EPSILON ||
+        std::fabs( cp_pathlen - bfg.cp_pathlen ) > GSL_ROOT5_DBL_EPSILON ||
+        std::fabs( cp_angle - bfg.cp_angle ) > GSL_ROOT5_DBL_EPSILON ||
+        simparms.radial_resolution != bfg.simparms.radial_resolution || simparms.temperature != bfg.simparms.temperature ||
+        dens_bfg_data.scanData.isEmpty() != bfg.dens_bfg_data.scanData.isEmpty() )
    {
       return false;
    }
-   return true;
-}
-
-bool US_Math_BF::Band_Forming_Gradient::save_data(const QString& folder, const QString& file_key, IUS_DB2* db ) {
-   // first save local
-   QStringList file_types;
-   const QDir d( folder );
-   const QString runID = file_key.split('.')[0];
-   const QString cell = file_key.split('.')[1];
-   const QString channel = file_key.split('.')[2];
-   QString experimentID;
-   const QString bandVolume = file_key.split('.')[3];
-   const QString bufferID = file_key.split('.')[4];
-   const QString p_meniscus = file_key.split('.')[5];
-   const QString p_bottom = file_key.split('.')[6];
-
-   if (db != nullptr){
-      QStringList q;
-      q << "get_experiment_info_by_runID" << runID;
-      db->query(q);
-      if (db->next()){
-         experimentID = QString::number(db->value(1).toInt());
-      }
-   }
-
-   file_types << "dens" << "visc" << "conc";
-      foreach(QString type, file_types) {
-         QString filename = file_key + "." + type + ".auc";
-         US_DataIO::RawData* data;
-         if (type == "dens") {
-            data = &dens_bfg_data;
-         } else if (type == "visc") {
-            data = &visc_bfg_data;
-         } else {
-            data = &conc_bfg_data;
-         }
-         if ( data->scanData.empty() )
-         {
-            continue;
-         }
-
-         // Write the data
-
-         QString wavelength_string = "";
-
-
-         // Let's see if there is a triple guid already (from a previous save)
-         // Otherwise the rawGUID characters should already be initialized to 0
-         QString uuid_c = US_Util::uuid_unparse(
-            reinterpret_cast<unsigned char*>(data->rawGUID) );
-
-         if ( uuid_c == "00000000-0000-0000-0000-000000000000" )
-         {
-            // Calculate and save the guid for this triple
-            uchar uuid[ 16 ];
-            QString uuid_string = US_Util::new_guid();
-            US_Util::uuid_parse( uuid_string, uuid );
-            memcpy( data->rawGUID,   (char*) uuid, 16 );
-         }
-
-         // Create a copy of the current dataset so we can alter it
-         US_DataIO::RawData  currentData     = *data;
-
-         // Now recopy scans, except for excluded ones
-         currentData.scanData.clear();
-         QVector< US_DataIO::Scan > sourceScans = data->scanData;
-         for (const auto & sourceScan : sourceScans)
-         {
-            currentData.scanData << sourceScan;  // copy this scan
-         }
-
-         // Now write altered dataset
-         int status = US_DataIO::writeRawData( d.absoluteFilePath( filename ), currentData );
-
-         if ( status !=  US_DataIO::OK )
-         {
-            break;
-         }
-         if (db != nullptr)  {
-            QString error = QString( "" );
-            const QString triple_uuid_c = US_Util::uuid_unparse(
-               reinterpret_cast<unsigned char*>(data->rawGUID) );
-
-            // We assume there are files because calling program checked
-
-            // Read all data
-
-            QStringList q;
-            q.clear();
-            q  << "new_gradientData"
-               << triple_uuid_c
-               << ""
-               << type
-               << filename      // needs to be base name only
-               << ""
-               << experimentID
-               << bufferID
-               << cell
-               << channel
-               << bandVolume
-               << p_meniscus
-               << p_bottom
-               << QString::number( data->scanData.last().seconds )
-               ;
-
-            status = db->statusQuery( q );
-            QString stat_error = db->lastError();
-            const int rawDataID = db->lastInsertID();
-//qDebug() << "cvio:WrRDB:  rawDataID" << rawDataID << "status" << status
-// << "===" << stat_error << "===";
-
-            if ( status == IUS_DB2::OK )
-            {
-
-
-               // We can also upload the auc data
-               const int writeStatus = db->writeBlobToDB( folder + filename,
-                                                    QString( "upload_gradientData" ), rawDataID );
-//qDebug() << "cvio:WrRDB:   wrStat" << writeStatus;
-
-               if ( writeStatus == IUS_DB2::DBERROR )
-               {
-                  error += "Error processing file:\n" +
-                           folder + filename + "\n" +
-                           db->lastError() + "\n" +
-                           "Could not open file or no data \n";
-               }
-
-               else if ( writeStatus != IUS_DB2::OK )
-               {
-                  error += "Error returned processing file:\n" +
-                           folder + filename + "\n" +
-                           db->lastError() + "\n";
-               }
-            }
-
-            else
-            {
-               error += "Error returned processing file:\n" +
-                        folder + filename + "\n" +
-                        db->lastError() + "\n";
-//qDebug() << "cvio:WrRDB:  new_raw ERR" << error;
-            }
-
-
-
-
-//qDebug() << "cvio:WrRDB: OUT";
-
-            return false;
-         }
-      }
-
-
-   return true;
+   // Both tables, or neither: they end at the same time
+   return dens_bfg_data.scanData.isEmpty() ||
+          std::fabs( dens_bfg_data.scanData.constLast().seconds - bfg.dens_bfg_data.scanData.constLast().seconds ) <= 1.0e-5;
 }
 
 bool US_Math_BF::Band_Forming_Gradient::is_suitable( const double n_meniscus, const double n_bottom,
@@ -1640,17 +1380,6 @@ bool US_Math_BF::Band_Forming_Gradient::is_suitable( const double n_meniscus, co
    }
    return true;
 }
-
-double US_Math_BF::Band_Forming_Gradient::bessel( const QString& bessel_type, const double x ) {
-   // No cache: one keyed on a rounded argument returned values for the wrong
-   //  argument, and the eigenfunction rows make an exact one unnecessary
-   if ( bessel_type == QLatin1String( "J0" ) ) { return bessel_J0( x ); }
-   if ( bessel_type == QLatin1String( "J1" ) ) { return bessel_J1( x ); }
-   if ( bessel_type == QLatin1String( "Y0" ) ) { return bessel_Y0( x ); }
-   if ( bessel_type == QLatin1String( "Y1" ) ) { return bessel_Y1( x ); }
-   return 0.0;
-}
-
 
 US_Math_BF::Secant_Solver::Secant_Solver(const double &i_min_, const double &i_max_,
                                          std::function<double(const double &)> foo_ = [](const double &a) {

@@ -109,7 +109,6 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             double cp_angle;          //!< Angle of centerpiece sector
             QList<US_CosedComponent> cosed_component; //!< Cosedimenting components
             bool is_empty;
-            QString key;
 
             QList<US_CosedComponent> base_comps; //!< The cosedimenting components, which form the base of the buffer
             QList<US_CosedComponent> upper_comps; //!< The relative cosedimenting components in the upper part
@@ -168,8 +167,6 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
 
             void load_data( const US_DataIO::RawData* dens, const US_DataIO::RawData* visc, const US_DataIO::RawData* conc);
 
-            bool save_data(const QString& folder, const QString& file_key, IUS_DB2* db);
-
             //! \brief Check if the band forming gradient is suitable for the simulation
             //! \param n_meniscus The double value representing the new meniscus
             //! \param n_bottom The double value representing the new bottom
@@ -186,11 +183,6 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
                              double n_cp_angle,
                              const QList<US_CosedComponent>& n_cosed_component,
                              int n_maxTime);
-
-            QString readGradientDataFromDB(const QString& load_key, QString &dir, IUS_DB2 *db) const;
-
-            Band_Forming_Gradient(const US_SimulationParameters& sim_params, US_DataIO::EditedData* editedData, US_Buffer* buffer);
-
 
             //! \brief Given an Vector of eigenvalues the norm is calculated for a given internal radius meniscus and
             //! the external radius bottom
@@ -321,12 +313,6 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             //! \brief The summed gradient-component contributions at (x, t, T): density and
             //!        viscosity increments (without the base buffer) and concentration
             std::array<double, 3>           component_sums( double x, double t, double T ) const;
-
-            //! \brief calculate a bessel function of a given type for the input x
-            //! \param bessel_type The string representing the type of the bessel function J0, J1, Y0, Y1
-            //! \param x The double value representing the input value for the bessel function
-            //! \return The double value representing the result of the bessel function
-            static double bessel(const QString& bessel_type, double x);
 
 
             int     Nx;       // number of points in radial direction
