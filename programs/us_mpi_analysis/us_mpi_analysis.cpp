@@ -2263,7 +2263,12 @@ int US_MPI_Analysis::bfg_index_for( int ds_index )
       if ( data_sets_bfgs[ ii ].is_suitable( sp.meniscus, sp.bottom, sp.band_volume,
                                              sp.cp_pathlen, sp.cp_angle, comps, max_time ) )
       {
-         return ii;
+         // Most recently used last: the first one is dropped when full
+         if ( ii != data_sets_bfgs.size() - 1 )
+         {
+            data_sets_bfgs.move( ii, data_sets_bfgs.size() - 1 );
+         }
+         return data_sets_bfgs.size() - 1;
       }
    }
 

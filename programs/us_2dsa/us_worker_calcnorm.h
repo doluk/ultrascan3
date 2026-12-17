@@ -3,6 +3,7 @@
 #define US_THREAD_WORKCN_H
 
 #include <QtCore>
+#include <memory>
 
 #include "us_extern.h"
 #include "us_dataIO.h"
@@ -13,6 +14,8 @@
 #include "us_solve_sim.h"
 #include "us_astfem_rsa.h"
 #include "us_math2.h"
+
+#include "us_math_bf.h"
 
 #ifndef DbgLv
 #define DbgLv(a) if(dbg_level>=a)qDebug()
@@ -35,6 +38,8 @@ typedef struct work_packet_cn_s
    QList< int >           solxs;     //!< solute indexes list
 
    US_SolveSim::DataSet*  dset;      //!< data set object pointer
+
+   std::shared_ptr<US_Math_BF::Band_Forming_Gradient> bandFormingGradient; //!< gradient shared by all threads (or none)
 } WorkPacketCN;
 
 //! \brief Worker thread to do actual work of 2DSA analysis
@@ -51,6 +56,13 @@ class WorkerThreadCalcNorm : public QThread
       ~WorkerThreadCalcNorm();
 
       enum attr_type { ATTR_S, ATTR_K, ATTR_W, ATTR_V, ATTR_D, ATTR_F };
+
+      //! \brief Make the band-forming gradient that all solute simulations of a
+      //!        data set can share: its table is calculated only if an overlay
+      //!        component diffuses
+      //! \param dset    Data set to simulate
+      //! \returns       The gradient, or null if the data set uses none
+      static std::shared_ptr<US_Math_BF::Band_Forming_Gradient> make_gradient( US_SolveSim::DataSet* );
 
    public slots:
       //! \brief Define the work packet for a worker thread
@@ -89,6 +101,8 @@ class WorkerThreadCalcNorm : public QThread
       US_SimulationParameters simparms;    // simulation parameters
 
       US_SolveSim::DataSet*   dset;        // data set object pointer
+
+      std::shared_ptr<US_Math_BF::Band_Forming_Gradient> bandFormingGradient; // shared gradient (or none)
 
       QList< int >            solxs;       // list of solute indexes for thread
 

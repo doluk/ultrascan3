@@ -1430,12 +1430,17 @@ DbgLv(1) << "adv_anal_control_2d: timestate file does not exist" << solutes.size
    b_progress->setPBMaximum( nsolutes );
    norm_progress( 1 );                 // Update progress bar
 
+   // The band-forming gradient (if any) is calculated once for all threads
+   const auto bfg = WorkerThreadCalcNorm::make_gradient( dset );
+
    // Create and start calc-norm worker threads
    for ( int ii = 0; ii < nthrd; ii++ )
    {
       WorkerThreadCalcNorm* wthr = new WorkerThreadCalcNorm( this );
 DbgLv(1) << "aac2:  ii" << ii << "create thread";
       WorkPacketCN workin;
+      workin.bandFormingGradient = bfg;
+
       workin.thrn     = ii + 1;
       workin.nthrd    = nthrd;
       workin.amask    = smask;

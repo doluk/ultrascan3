@@ -1803,28 +1803,14 @@ void US_LammAstfvm::set_buffer( US_Buffer buffer, US_Math_BF::Band_Forming_Gradi
          {
             DbgLv( 1 ) << "reused old bfg";
          }
-         else if ( bfg == nullptr )
-         {
-            DbgLv( 1 ) << "no bfg, calc new";
-            set_bfg( new US_Math_BF::Band_Forming_Gradient( simparams.meniscus,
-                                                            simparams.bottom,
-                                                            simparams.band_volume,
-                                                            cosed_components,
-                                                            simparams.cp_pathlen,
-                                                            simparams.cp_angle ),
-                     true );
-            if ( !bandFormingGradient->upper_comps.isEmpty() )
-            {
-               bandFormingGradient->get_eigenvalues();
-            }
-         }
-         else if ( !bfg->is_empty && bfg->is_suitable( simparams.meniscus,
-                                                       simparams.bottom,
-                                                       simparams.band_volume,
-                                                       simparams.cp_pathlen,
-                                                       simparams.cp_angle,
-                                                       cosed_components,
-                                                       0 ) )
+         else if ( bfg != nullptr && !bfg->is_empty &&
+                   bfg->is_suitable( simparams.meniscus,
+                                     simparams.bottom,
+                                     simparams.band_volume,
+                                     simparams.cp_pathlen,
+                                     simparams.cp_angle,
+                                     cosed_components,
+                                     0 ) )
          {
             // Geometry checked here; calculate() checks that the table
             //  reaches the data's last scan
@@ -1834,26 +1820,18 @@ void US_LammAstfvm::set_buffer( US_Buffer buffer, US_Math_BF::Band_Forming_Gradi
          }
          else
          {
-            DbgLv( 1 ) << "bfg, but empty";
-            set_bfg( new US_Math_BF::Band_Forming_Gradient( simparams.meniscus,
-                                                            simparams.bottom,
-                                                            simparams.band_volume,
-                                                            cosed_components,
-                                                            simparams.cp_pathlen,
-                                                            simparams.cp_angle ),
-                     true );
-            if ( !bandFormingGradient->upper_comps.isEmpty() )
-            {
-               bandFormingGradient->get_eigenvalues();
-               codiff_needed = true;
-            }
+            // calculate() builds the gradient and its table for the data it is
+            //  given (validate_bfg()), so none is made here
+            DbgLv( 1 ) << "no suitable bfg";
+            set_bfg( nullptr, false );
          }
       }
       else
       {
          set_bfg( new US_Math_BF::Band_Forming_Gradient(), true );
       }
-      DbgLv( 2 ) << "buff cosed bfg: beta count" << bandFormingGradient->eigenvalues.count();
+      DbgLv( 2 ) << "buff cosed bfg: beta count"
+                 << ( bandFormingGradient != nullptr ? bandFormingGradient->eigenvalues.count() : 0 );
    }
 }
 
@@ -3156,16 +3134,31 @@ void US_LammAstfvm::validate_bfg()
       return;
    }
    // check meniscus, bottom, sim_values and components
-   if ( bandFormingGradient == nullptr || cosed_components != bandFormingGradient->cosed_component ||
-        !qFuzzyCompare( simparams.meniscus, bandFormingGradient->meniscus ) ||
-        !qFuzzyCompare( simparams.bottom, bandFormingGradient->bottom ) ||
-        !qFuzzyCompare( simparams.band_volume, bandFormingGradient->overlay_volume ) ||
-        !qFuzzyCompare( simparams.cp_pathlen, bandFormingGradient->cp_pathlen ) ||
-        !qFuzzyCompare( simparams.cp_angle, bandFormingGradient->cp_angle ) ||
-        !qFuzzyCompare( simparams.radial_resolution, bandFormingGradient->simparms.radial_resolution ) ||
-        !qFuzzyCompare( simparams.temperature, bandFormingGradient->simparms.temperature ) || bandFormingGradient->is_empty ||
-        bandFormingGradient->dens_bfg_data.scanCount() == 0 ||
-        auc_data->scanData.last().seconds > bandFormingGradient->dens_bfg_data.scanData.constLast().seconds )
+   const bool same_geom = bandFormingGradient != nullptr && !bandFormingGradient->is_empty &&
+                          cosed_components == bandFormingGradient->cosed_component &&
+                          qFuzzyCompare( simparams.meniscus, bandFormingGradient->meniscus ) &&
+                          qFuzzyCompare( simparams.bottom, bandFormingGradient->bottom ) &&
+                          qFuzzyCompare( simparams.band_volume, bandFormingGradient->overlay_volume ) &&
+                          qFuzzyCompare( simparams.cp_pathlen, bandFormingGradient->cp_pathlen ) &&
+                          qFuzzyCompare( simparams.cp_angle, bandFormingGradient->cp_angle );
+   // the table is missing, made for another grid or temperature, or too short
+   const bool stale_table =
+      same_geom && ( !qFuzzyCompare( simparams.radial_resolution, bandFormingGradient->simparms.radial_resolution ) ||
+                     !qFuzzyCompare( simparams.temperature, bandFormingGradient->simparms.temperature ) ||
+                     bandFormingGradient->dens_bfg_data.scanCount() == 0 ||
+                     auc_data->scanData.last().seconds > bandFormingGradient->dens_bfg_data.scanData.constLast().seconds );
+   if ( stale_table && own_bfg )
+   {
+      // the eigenvalues depend on the geometry only: just redo the table. A
+      //  caller's gradient may be shared by other threads and is never changed
+      if ( bandFormingGradient->eigenvalues.isEmpty() )
+      {
+         bandFormingGradient->get_eigenvalues();
+      }
+      bandFormingGradient->calculate_gradient( simparams, auc_data );
+      DbgLv( 1 ) << "validated bfg table recalculated";
+   }
+   else if ( !same_geom || stale_table )
    {
       // recalculation needed
       set_bfg( new US_Math_BF::Band_Forming_Gradient( simparams.meniscus,

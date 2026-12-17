@@ -36,6 +36,33 @@ DbgLv(1) << "CN(WT):   Thread destroy - (2)finished?" << isFinished() << thrn;
 DbgLv(1) << "CN(WT):    Thread destroyed" << thrn;
 }
 
+// make the band-forming gradient shared by all solute simulations of a data set
+std::shared_ptr<US_Math_BF::Band_Forming_Gradient> WorkerThreadCalcNorm::make_gradient( US_SolveSim::DataSet* dset )
+{
+   const US_SimulationParameters& sp    = dset->simparams;
+   QList<US_CosedComponent>       comps = dset->solution_rec.buffer.cosed_component;
+   if ( sp.meshType != US_SimulationParameters::ASTFVM || comps.isEmpty() || dset->run_data.scanCount() == 0 )
+   {
+      return nullptr;
+   }
+
+   auto bfg = std::make_shared<US_Math_BF::Band_Forming_Gradient>(
+      sp.meniscus, sp.bottom, sp.band_volume, comps, sp.cp_pathlen, sp.cp_angle );
+   bool diffusing = false;
+   for ( const US_CosedComponent& cc : bfg->upper_comps )
+   {
+      diffusing = diffusing || cc.d_coeff != 0.0;
+   }
+   if ( diffusing )
+   {
+      bfg->get_eigenvalues();
+      US_DataIO::RawData simdat;
+      US_AstfemMath::initSimData( simdat, dset->run_data, 0.0 );
+      bfg->calculate_gradient( sp, &simdat );
+   }
+   return bfg;
+}
+
 // define work for a worker thread
 void WorkerThreadCalcNorm::define_work( WorkPacketCN& workin )
 {
@@ -50,6 +77,8 @@ void WorkerThreadCalcNorm::define_work( WorkPacketCN& workin )
 DbgLv(1) << "define_work_threadno." << thrn << " of" << nthrd<< attr_x << attr_y << attr_z ;
    solutes_i   = workin.isolutes;       // full solute points vector
    nsolutes    = solutes_i.count();     // total solute points
+
+   bandFormingGradient = workin.bandFormingGradient;
 }
 
 // get results of a completed worker thread
@@ -130,6 +159,12 @@ DbgLv(1) << "CN(WT):  CN:  nscan" << nscan << "npoint" << npoint;
    zcomponent.f_f0   = cff0;
    zcomponent.vbar20 = dset->vbar20;
 
+   // One gradient for all solutes, unless the work packet brought one
+   if ( bandFormingGradient == nullptr )
+   {
+      bandFormingGradient = make_gradient( dset );
+   }
+
    // Do the work of finite element modeling, norm value from simulation
    for ( int ii = 0; ii < nwsols; ii++ )
    {
@@ -162,7 +197,7 @@ DbgLv(1) << "CN(WT):  CN:   ii" << ii << "astfem_rsa:";
       }
       else{
           US_LammAstfvm astfvm(model1, simparms);
-          astfvm.set_buffer(dset->solution_rec.buffer);
+          astfvm.set_buffer( dset->solution_rec.buffer, bandFormingGradient.get() );
           astfvm.calculate(simdat);
       }
 

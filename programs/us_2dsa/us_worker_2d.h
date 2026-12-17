@@ -124,7 +124,7 @@ class WorkerThread2D : public QThread
 
       QVector< US_Solute >    solutes_i;   // solutes input
       QVector< US_Solute >    solutes_c;   // solutes computed
-      US_Math_BF::Band_Forming_Gradient* bandFormingGradient{};
+      std::unique_ptr<US_Math_BF::Band_Forming_Gradient> bandFormingGradient; // this task's copy
       US_LammAstfvm::CosedData* cosedData{};
 };
 

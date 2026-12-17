@@ -75,11 +75,11 @@ DbgLv(1) << "WT:DWk: "
    sim_vals.solutes     = workin.sim_vals.solutes;
    if (workin.bandFormingGradient != nullptr)
    {
-      bandFormingGradient = new US_Math_BF::Band_Forming_Gradient(*workin.bandFormingGradient);
+      bandFormingGradient = std::make_unique<US_Math_BF::Band_Forming_Gradient>( *workin.bandFormingGradient );
    }
    else
    {
-      bandFormingGradient = nullptr;
+      bandFormingGradient.reset();
    }
    cosedData            = workin.cosedData;
 }
@@ -150,7 +150,7 @@ void WorkerThread2D::calc_residuals()
    sim_vals.dbg_level  = dbg_level;
    sim_vals.dbg_timing = US_Settings::debug_match( "2dsaTiming" );
 
-   solvesim->calc_residuals( 0, 1, sim_vals,false, nullptr, nullptr, nullptr, bandFormingGradient, cosedData );
+   solvesim->calc_residuals( 0, 1, sim_vals, false, nullptr, nullptr, nullptr, bandFormingGradient.get(), cosedData );
 
    solutes_c           = sim_vals.solutes;
    ti_noise.values     = sim_vals.ti_noise;
@@ -213,7 +213,7 @@ DbgLv(1) << "WT:CRR ns np nt" << nscans << npoints << ntotal;
     }
     else{
         US_LammAstfvm astfvm(wmodel, dset->simparams);
-        astfvm.set_buffer(dset->solution_rec.buffer,bandFormingGradient, cosedData);
+        astfvm.set_buffer( dset->solution_rec.buffer, bandFormingGradient.get(), cosedData );
         astfvm.calculate(sim_vals.sim_data);
     }
 
