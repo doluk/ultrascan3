@@ -1,24 +1,18 @@
-//! \brief us_math_bf.h
-// copied from GSL, the GNU Scientific Library, a collection of numerical
-// routines for scientific computing. GSL is free software, you can redistribute it and/or modify it under
-// the terms of the GNU General Public License.
-//
-// The GNU General Public License does not permit this software to be
-// redistributed in proprietary programs.
-//
-// This library is distributed in the hope that it will be useful, but
-// WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//! \file us_math_bf.h
+// UltraScan3: mathematics of the band forming experiment and its simulation.
+//  The Bessel functions are provided by us_bessel.h (ported from
+//  musl/FreeBSD/FDLIBM).
 
 #ifndef US_MATH_BF_H
 #define US_MATH_BF_H
 
-#include <QtCore>
 #include "us_buffer.h"
 #include "us_dataIO.h"
 #include "us_extern.h"
 #include "us_simparms.h"
+#include <QtCore>
 #include <array>
+#include <memory>
 
 
 #ifndef DbgLv
@@ -112,11 +106,31 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             Band_Forming_Gradient( const US_Math_BF::Band_Forming_Gradient &bfg );
             Band_Forming_Gradient();
 
+            //! \brief Copy the gradient's state; this object keeps its own lock
+            Band_Forming_Gradient& operator=( const Band_Forming_Gradient& bfg );
+
             bool operator== (const Band_Forming_Gradient&) const;
 
             inline bool operator!= (const Band_Forming_Gradient& bfg) const {return !operator==(bfg);};
             //! \brief Calculate the eigenvalues
             bool get_eigenvalues( );
+
+            //! \brief Set the decay exponent D20 * beta^2 * dtime beyond which modes are left out
+            //!        (default 50, exp(-50) ~ 2e-22); infinity or a value <= 0 keeps all modes
+            void                   set_mode_cutoff( double exponent )
+            {
+               mode_cutoff = exponent;
+            }
+
+            //! \brief The decay exponent beyond which modes are left out
+            double get_mode_cutoff() const
+            {
+               return mode_cutoff;
+            }
+
+            //! \brief The number of modes the expansion sums at time t and temperature T
+            //!        (that of the slowest diffusing overlay component)
+            int     active_modes( double t, double T ) const;
 
             void load_data( const US_DataIO::RawData* dens, const US_DataIO::RawData* visc, const US_DataIO::RawData* conc);
 
@@ -214,6 +228,7 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             void interpolateCCodiff(int N, const double *x, double t, const double temp, double *DensCosed, double *ViscCosed, double *ConcCosed);
 
             double dt;
+
          private:
             // Thread safety: one gradient may be shared by several threads (an
             //  ASTFVM solver per thread).  The object itself is only written by
@@ -228,6 +243,14 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             quint64 cache_id;
             //! Run get_eigenvalues() once, also when several threads ask at once
             void ensure_eigenvalues();
+            //! Lock of ensure_eigenvalues(), one per object
+            mutable std::shared_ptr<QMutex> eigen_mutex;
+            //! Modes with D20 * beta^2 * dtime above this are left out
+            double                          mode_cutoff;
+            //! The number of modes of a component with d_coeff at diffusion time dtime
+            int                             modes_for( double d_coeff, double dtime ) const;
+            //! The largest modes_for() of the overlay components at diffusion time dtime
+            int                             modes_at( double dtime ) const;
             //! Temperature history of calculate_gradient(): times and diffusion times
             //!  S(t) = integral of diffusion_scale( T(t') ) dt' from 0 to t
             QVector<double> dtime_t;
@@ -248,7 +271,8 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             const double* eigenfunction_row( double x ) const;
 
             //! \brief norm * overlay integral * exp(-D20 beta^2 dtime) for every overlay component
-            //!        (rows of eigenvalues.size()), cached per thread for the last dtime
+            //!        (rows of eigenvalues.size(), zero beyond the component's modes_for()),
+            //!        cached per thread for the last dtime
             const double* decay_weights( double dtime ) const;
 
             //! \brief Concentration of overlay component ci at (x, t)
@@ -256,9 +280,7 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
 
             //! \brief The summed overlay-component contributions at (x, t, T): density and
             //!        viscosity increments (without the base buffer) and concentration
-            //! \param use_cache Look up and store in this thread's value cache; the gradient
-            //!        table visits each (x, t) once and does not use it
-            std::array<double,3> component_sums( double x, double t, double T, bool use_cache ) const;
+            std::array<double, 3>           component_sums( double x, double t, double T ) const;
 
             //! \brief calculate a bessel function of a given type for the input x
             //! \param bessel_type The string representing the type of the bessel function J0, J1, Y0, Y1
@@ -273,33 +295,8 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
       };
 
 
-      //! A structure used for chebyshev series
-      struct cheb_series_struct {
-         const QVector<double> c;
-         int order;    /* order of expansion          */
-         double a;     /* lower interval point        */
-         double b;     /* upper interval point        */
-         int order_sp; /* effective single precision order */
-      };
-
-
-      typedef struct cheb_series_struct cheb_series;
-
       typedef std::function<double(const double &)> solver_func;
 
-
-      //! \brief Given a chebyshev series and a value, return the value of the chebyshev series
-      //! \param cheb_series The pointer to the chebyshev series
-      //! \param x           The value to calculate the chebyshev series for
-      static double cheb_eval(const cheb_series * cheb_series, const double & x);
-
-      static double bessel_asymp_Mnu(const double &, const double &);
-
-      static double bessel_asymp_thetanu_corr(const double &, const double &);
-
-      static double bessel_cos_pi4(const double &, const double &);
-
-      static double bessel_sin_pi4(const double &, const double &);
 
       static double bessel_J0(const double &);
 
@@ -309,30 +306,17 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
 
       static double bessel_Y1(const double &);
 
+      //! \brief J0(x) and Y0(x) in one evaluation; Y0 is NaN for x <= 0
+      static void                                   bessel_J0Y0( double x, double& j0, double& y0 );
+
+      //! \brief J1(x) and Y1(x) in one evaluation; Y1 is NaN for x <= 0
+      static void                                   bessel_J1Y1( double x, double& j1, double& y1 );
+
       //! \brief Given an x, the internal radius a and the external radius b, return the value of the function
       //! \param x    The double value x to calculate the function f(x)
       //! \param a    The double value representing the internal radius a from the cell (top)
       //! \param b    The double value representing the external radius b from the cell (bottom)
-      static double transcendental_equation(const double &x, const double &a, const double &b);
-
-
-      static const cheb_series _gsl_sf_bessel_amp_phase_bth1_cs;
-      static const QVector<double> bj0_data;
-      static const cheb_series bj0_cs;
-      static const QVector<double> bj1_data;
-      static const cheb_series bj1_cs;
-      static const QVector<double> by0_data;
-      static const cheb_series by0_cs;
-      static const QVector<double> by1_data;
-      static const cheb_series by1_cs;
-      static const QVector<double> bm0_data;
-      static const cheb_series _gsl_sf_bessel_amp_phase_bm0_cs;
-      static const QVector<double> bth0_data;
-      static const cheb_series _gsl_sf_bessel_amp_phase_bth0_cs;
-      static const QVector<double> bm1_data;
-      static const cheb_series _gsl_sf_bessel_amp_phase_bm1_cs;
-      static const QVector<double> bth1_data;
-
+      static double                                 transcendental_equation( const double& x, const double& a, const double& b );
 };
 
 #endif

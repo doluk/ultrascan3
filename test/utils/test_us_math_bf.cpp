@@ -8,6 +8,7 @@
 #include "us_math_bf.h"
 #include "us_simparms.h"
 #include <cmath>
+#include <limits>
 #include <random>
 #include <thread>
 #include <vector>
@@ -508,4 +509,204 @@ TEST_F( TestUSMathBF, NonDiffusingOverlayComponentGivesAUsableTable )
    // The H2O stays in the overlay; without diffusion nothing damps the
    //  series, so its 1750 terms show Gibbs ripple of ~0.05 % of the step
    EXPECT_NEAR( conc[0], 0.0, 0.002 * 55.51 );
+}
+
+namespace
+{
+// Both interpolateCCodiff overloads at time t: dens and visc of the 2-array
+//  one, then dens, visc and conc of the 3-array one
+std::vector<double> interpolateBoth( US_Math_BF::Band_Forming_Gradient& bfg, double t )
+{
+   const double        xx[3] = { 6.12, 6.2, 6.5 };
+   std::vector<double> dens2( 3, BASE_DENS );
+   std::vector<double> visc2( 3, BASE_VISC );
+   std::vector<double> dens3( 3, BASE_DENS );
+   std::vector<double> visc3( 3, BASE_VISC );
+   std::vector<double> conc3( 3, 0.0 );
+   bfg.interpolateCCodiff( 3, xx, t, 293.15, dens2.data(), visc2.data() );
+   bfg.interpolateCCodiff( 3, xx, t, 293.15, dens3.data(), visc3.data(), conc3.data() );
+
+   std::vector<double> out;
+   for ( const std::vector<double>* values : { &dens2, &visc2, &dens3, &visc3, &conc3 } )
+   {
+      out.insert( out.end(), values->begin(), values->end() );
+   }
+   return out;
+}
+
+// A gradient that only has ref's table loaded: no eigenvalues
+US_Math_BF::Band_Forming_Gradient makeLoadedGradient( const US_Math_BF::Band_Forming_Gradient& ref,
+                                                      const US_SimulationParameters&           sp )
+{
+   QList<US_CosedComponent>          comps = components();
+   US_Math_BF::Band_Forming_Gradient loaded( MENISCUS, BOTTOM, VOLUME, comps, PATHLEN, ANGLE );
+   loaded.simparms = sp;
+   loaded.load_data( &ref.dens_bfg_data, &ref.visc_bfg_data, &ref.conc_bfg_data );
+   return loaded;
+}
+} // namespace
+
+// A loaded table is all that interpolation needs: no eigenvalues are computed
+TEST_F( TestUSMathBF, LoadedTableInterpolateDoesNotComputeEigenvalues )
+{
+   US_Math_BF::Band_Forming_Gradient ref = makeGradient();
+   US_SimulationParameters           sp;
+   US_DataIO::RawData                raw;
+   makeRun( MENISCUS, 1500.0, sp, raw );
+   sp.meshType = US_SimulationParameters::ASTFVM;
+   ref.calculate_gradient( sp, &raw );
+   ASSERT_GT( ref.dens_bfg_data.scanCount(), 1 );
+
+   US_Math_BF::Band_Forming_Gradient loaded = makeLoadedGradient( ref, sp );
+   ASSERT_TRUE( loaded.eigenvalues.isEmpty() );
+
+   const std::vector<double> expected = interpolateBoth( ref, 300.0 );
+   const std::vector<double> actual   = interpolateBoth( loaded, 300.0 );
+   ASSERT_GT( expected[12], 1.0 ) << "the overlay's H2O is at the first radius";
+   EXPECT_TRUE( loaded.eigenvalues.isEmpty() );
+   ASSERT_EQ( actual.size(), expected.size() );
+   for ( size_t ii = 0; ii < expected.size(); ii++ )
+   {
+      EXPECT_DOUBLE_EQ( actual[ii], expected[ii] ) << "value " << ii;
+   }
+}
+
+// Threads sharing a loaded table get the reference values, without eigenvalues
+TEST_F( TestUSMathBF, TableInterpolateMatchesAcrossConcurrentThreadsWithoutEigenvalues )
+{
+   US_Math_BF::Band_Forming_Gradient ref = makeGradient();
+   US_SimulationParameters           sp;
+   US_DataIO::RawData                raw;
+   makeRun( MENISCUS, 1500.0, sp, raw );
+   sp.meshType = US_SimulationParameters::ASTFVM;
+   ref.calculate_gradient( sp, &raw );
+   ASSERT_GT( ref.dens_bfg_data.scanCount(), 1 );
+
+   US_Math_BF::Band_Forming_Gradient loaded = makeLoadedGradient( ref, sp );
+   ASSERT_TRUE( loaded.eigenvalues.isEmpty() );
+
+   auto work = []( US_Math_BF::Band_Forming_Gradient& bfg )
+   {
+      std::vector<double> out;
+      for ( double t : { 60.0, 300.0, 900.0, 1500.0 } )
+      {
+         const std::vector<double> values = interpolateBoth( bfg, t );
+         out.insert( out.end(), values.begin(), values.end() );
+      }
+      return out;
+   };
+   const std::vector<double>        expected = work( ref );
+
+   const int                        nthreads = 6;
+   std::vector<std::vector<double>> results( nthreads );
+   std::vector<std::thread>         threads;
+   for ( int tt = 0; tt < nthreads; tt++ )
+   {
+      threads.emplace_back( [&, tt]() { results[tt] = work( loaded ); } );
+   }
+   for ( std::thread& thread : threads )
+   {
+      thread.join();
+   }
+   for ( int tt = 0; tt < nthreads; tt++ )
+   {
+      EXPECT_TRUE( results[tt] == expected ) << "thread " << tt;
+   }
+   EXPECT_TRUE( loaded.eigenvalues.isEmpty() );
+}
+
+// Two gradients of different geometry set up their eigenvalues lazily while
+//  threads use both: each gets its own values
+TEST_F( TestUSMathBF, MultipleGradientsConcurrentLazyEigenvalues )
+{
+   QList<US_CosedComponent>          comps = components();
+   US_Math_BF::Band_Forming_Gradient bfg_a( MENISCUS, BOTTOM, VOLUME, comps, PATHLEN, ANGLE );
+   US_Math_BF::Band_Forming_Gradient bfg_b( MENISCUS - 0.1, BOTTOM, VOLUME, comps, PATHLEN, ANGLE );
+   // No eigenvalues yet, and no table: the ASTFEM mesh type evaluates directly
+   bfg_a.simparms.meshType = US_SimulationParameters::ASTFEM;
+   bfg_b.simparms.meshType = US_SimulationParameters::ASTFEM;
+   ASSERT_TRUE( bfg_a.eigenvalues.isEmpty() );
+   ASSERT_TRUE( bfg_b.eigenvalues.isEmpty() );
+
+   US_Math_BF::Band_Forming_Gradient ref_a = makeGradient();
+   US_Math_BF::Band_Forming_Gradient ref_b = makeGradient( MENISCUS - 0.1 );
+   ref_a.simparms.meshType                 = US_SimulationParameters::ASTFEM;
+   ref_b.simparms.meshType                 = US_SimulationParameters::ASTFEM;
+   const std::vector<double> expected_a    = interpolateBoth( ref_a, 300.0 );
+   const std::vector<double> expected_b    = interpolateBoth( ref_b, 300.0 );
+   ASSERT_FALSE( expected_a == expected_b );
+
+   const int                        nthreads = 6;
+   std::vector<std::vector<double>> results( nthreads );
+   std::vector<std::thread>         threads;
+   for ( int tt = 0; tt < nthreads; tt++ )
+   {
+      US_Math_BF::Band_Forming_Gradient* gg = ( tt % 2 == 0 ) ? &bfg_a : &bfg_b;
+      threads.emplace_back( [&, tt, gg]() { results[tt] = interpolateBoth( *gg, 300.0 ); } );
+   }
+   for ( std::thread& thread : threads )
+   {
+      thread.join();
+   }
+   for ( int tt = 0; tt < nthreads; tt++ )
+   {
+      EXPECT_TRUE( results[tt] == ( ( tt % 2 == 0 ) ? expected_a : expected_b ) ) << "thread " << tt;
+   }
+   EXPECT_FALSE( bfg_a.eigenvalues.isEmpty() );
+   EXPECT_FALSE( bfg_b.eigenvalues.isEmpty() );
+}
+
+// Leaving out the modes that have decayed by exp(-50) changes nothing
+TEST_F( TestUSMathBF, ModeCutoffMatchesFullExpansion )
+{
+   US_Math_BF::Band_Forming_Gradient cut  = makeGradient();
+   US_Math_BF::Band_Forming_Gradient full = makeGradient();
+   EXPECT_DOUBLE_EQ( cut.get_mode_cutoff(), 50.0 );
+   full.set_mode_cutoff( std::numeric_limits<double>::infinity() );
+   EXPECT_TRUE( std::isinf( full.get_mode_cutoff() ) );
+   EXPECT_EQ( full.active_modes( 900.0, 293.15 ), full.eigenvalues.size() );
+   EXPECT_LT( cut.active_modes( 900.0, 293.15 ), cut.eigenvalues.size() / 10 );
+
+   for ( double tt : { 1.0, 5.0, 60.0, 900.0, 40000.0 } )
+   {
+      for ( double tc : { 4.0, 20.0, 37.0 } )
+      {
+         for ( double xx : { MENISCUS, 6.12, 6.15, 6.4, 7.0, BOTTOM } )
+         {
+            double dc, vc, cc, df, vf, cf;
+            ASSERT_TRUE( cut.calc_dens_visc( xx, tt, tc + K0, dc, vc, cc ) );
+            ASSERT_TRUE( full.calc_dens_visc( xx, tt, tc + K0, df, vf, cf ) );
+            EXPECT_NEAR( dc, df, 1.0e-12 ) << "t " << tt << " T " << tc << " x " << xx;
+            EXPECT_NEAR( vc, vf, 1.0e-12 ) << "t " << tt << " T " << tc << " x " << xx;
+            EXPECT_NEAR( cc, cf, 1.0e-12 ) << "t " << tt << " T " << tc << " x " << xx;
+         }
+      }
+   }
+
+   US_SimulationParameters sp;
+   US_DataIO::RawData      raw;
+   makeRun( MENISCUS, 1500.0, sp, raw );
+   cut.calculate_gradient( sp, &raw );
+   full.calculate_gradient( sp, &raw );
+   ASSERT_GT( cut.conc_bfg_data.scanCount(), 10 );
+   ASSERT_EQ( cut.conc_bfg_data.scanCount(), full.conc_bfg_data.scanCount() );
+
+   double max_ddens = 0.0;
+   double max_dvisc = 0.0;
+   double max_dconc = 0.0;
+   for ( int ss = 0; ss < cut.conc_bfg_data.scanCount(); ss++ )
+   {
+      for ( int ii = 0; ii < cut.conc_bfg_data.pointCount(); ii++ )
+      {
+         const double ddens = cut.dens_bfg_data.scanData[ss].rvalues[ii] - full.dens_bfg_data.scanData[ss].rvalues[ii];
+         const double dvisc = cut.visc_bfg_data.scanData[ss].rvalues[ii] - full.visc_bfg_data.scanData[ss].rvalues[ii];
+         const double dconc = cut.conc_bfg_data.scanData[ss].rvalues[ii] - full.conc_bfg_data.scanData[ss].rvalues[ii];
+         max_ddens          = qMax( max_ddens, fabs( ddens ) );
+         max_dvisc          = qMax( max_dvisc, fabs( dvisc ) );
+         max_dconc          = qMax( max_dconc, fabs( dconc ) );
+      }
+   }
+   EXPECT_LT( max_ddens, 1.0e-12 );
+   EXPECT_LT( max_dvisc, 1.0e-12 );
+   EXPECT_LT( max_dconc, 1.0e-12 );
 }

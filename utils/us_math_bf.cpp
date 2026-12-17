@@ -4,18 +4,17 @@
 #include <cmath>
 #include <utility>
 
-#include "us_math_bf.h"
-#include "us_settings.h"
+#include "us_bessel.h"
 #include "us_constants.h"
 #include "us_math2.h"
-#include <array>
-#include <algorithm>
-#include <atomic>
-#include <unordered_map>
+#include "us_math_bf.h"
+#include "us_settings.h"
 #include <QMutex>
 #include <QMutexLocker>
-
-#define ROOT_EIGHT (2.0*M_SQRT2)
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <vector>
 
 namespace {
 // A new cache id for each gradient object and each set of eigenvalues; ids are
@@ -24,22 +23,6 @@ quint64 next_cache_id() {
    static std::atomic<quint64> last_id{ 0 };
    return ++last_id;
 }
-
-// Key of the value cache: the exact bit patterns of radius, time and temperature
-struct ValueKey {
-   quint64 x;
-   quint64 t;
-   quint64 T;
-   bool operator==( const ValueKey& o ) const { return x == o.x && t == o.t && T == o.T; }
-};
-struct ValueKeyHash {
-   size_t operator()( const ValueKey& k ) const noexcept {
-      size_t h = std::hash<quint64>()( k.x );
-      h ^= std::hash<quint64>()( k.t ) + 0x9e3779b97f4a7c15ULL + ( h << 6 ) + ( h >> 2 );
-      h ^= std::hash<quint64>()( k.T ) + 0x9e3779b97f4a7c15ULL + ( h << 6 ) + ( h >> 2 );
-      return h;
-   }
-};
 
 quint64 bits( const double value ) {
    quint64 b;
@@ -93,10 +76,25 @@ void split_overlay( const QList<US_CosedComponent>& comps,
    }
 }
 
+// A solute's density or viscosity increment at concentration c, from its
+//  coefficients of sqrt(c), c, c^2, c^3 and c^4 (indices 1 to 5)
+double solute_increment( const double* coeff, const double c, const double sqrt_c )
+{
+   return coeff[1] * sqrt_c + c * ( coeff[2] + c * ( coeff[3] + c * ( coeff[4] + c * coeff[5] ) ) );
+}
+
+// Add one overlay component at concentration c to a point of the gradient
+void add_component( const US_CosedComponent& comp, const double c, double& dens, double& visc, double& conc )
+{
+   const double sqrt_c = sqrt( fabs( c ) );
+   dens += solute_increment( comp.dens_coeff, c, sqrt_c );
+   visc += solute_increment( comp.visc_coeff, c, sqrt_c );
+   conc += c;
+}
+
 // Size bounds of one thread's cache for one gradient
-const int max_rows   = 4096;     // ~14 kB each with 1750 eigenvalues
-const int max_values = 200000;   // ~0.1 kB each
-const int n_slots    = 2;        // gradients cached per thread
+const int max_rows = 4096; // ~14 kB each with 1750 eigenvalues
+const int n_slots  = 2;    // gradients cached per thread
 } // namespace
 
 //! One thread's caches for one gradient
@@ -105,23 +103,17 @@ struct US_Math_BF::Band_Forming_Gradient::ThreadCache {
    quint64 last_used = 0;   //!< for replacing the least recently used slot
    //! Eigenfunction values R(beta_i, x) for all eigenvalues, one row per exact radius
    QHash<quint64, QVector<double>> rows;
-   //! Summed overlay-component contributions at (x, t, T), see component_sums()
-   std::unordered_map<ValueKey, std::array<double,3>, ValueKeyHash> values;
-   //! Time weights per overlay component and eigenvalue, for (decay_t, decay_T)
+   //! Time weights per overlay component and eigenvalue, for (decay_t, decay_cut)
    QVector<double> decay_w;
    quint64 decay_t     = 0;
-   quint64 decay_T     = 0;
-   bool    decay_valid = false;
-   unsigned long rows_reused = 0;
+   quint64                         decay_cut   = 0;
+   bool                            decay_valid = false;
 
    void reset( const quint64 id ) {
       owner = id;
       rows.clear();
-      values.clear();
-      values.rehash( 0 );
       decay_w.clear();
       decay_valid = false;
-      rows_reused = 0;
    }
 };
 
@@ -188,14 +180,50 @@ double US_Math_BF::Band_Forming_Gradient::diffusion_time( const double t, const 
    return diffusion_scale( T ) * t;
 }
 
-void US_Math_BF::Band_Forming_Gradient::ensure_eigenvalues() {
-   // One lock for all gradients: this is taken once per interpolation call
-   //  and is not contended once the eigenvalues exist
-   static QMutex eigen_mutex;
-   QMutexLocker locker( &eigen_mutex );
-   if ( eigenvalues.isEmpty() ) {
+void US_Math_BF::Band_Forming_Gradient::ensure_eigenvalues()
+{
+   // One lock per gradient: lazy setups of different gradients do not wait for
+   //  each other
+   QMutexLocker locker( eigen_mutex.get() );
+   if ( eigenvalues.isEmpty() )
+   {
       get_eigenvalues();
    }
+}
+
+int US_Math_BF::Band_Forming_Gradient::modes_for( const double d_coeff, const double dtime ) const
+{
+   if ( eigenvalues.isEmpty() )
+   {
+      return 0;
+   }
+   if ( !( d_coeff * dtime > 0.0 ) || !std::isfinite( mode_cutoff ) || mode_cutoff <= 0.0 )
+   {
+      return static_cast<int>( eigenvalues.size() );
+   }
+   // The eigenvalues are sorted: keep those with d_coeff * dtime * beta^2 <= cutoff
+   const double beta_max = std::sqrt( mode_cutoff / ( d_coeff * dtime ) );
+   return static_cast<int>( std::upper_bound( eigenvalues.constBegin(), eigenvalues.constEnd(), beta_max ) -
+                            eigenvalues.constBegin() );
+}
+
+int US_Math_BF::Band_Forming_Gradient::modes_at( const double dtime ) const
+{
+   if ( eigenvalues.isEmpty() || upper_comps.isEmpty() )
+   {
+      return 0;
+   }
+   int n_modes = 0;
+   for ( const US_CosedComponent& comp : upper_comps )
+   {
+      n_modes = qMax( n_modes, modes_for( comp.d_coeff, dtime ) );
+   }
+   return n_modes;
+}
+
+int US_Math_BF::Band_Forming_Gradient::active_modes( const double t, const double T ) const
+{
+   return modes_at( diffusion_time( t, T ) );
 }
 
 US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const double m, const double b, const double band_loading,
@@ -209,6 +237,8 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const double m, const d
    upper_comps.clear();
    lower_comps.clear();
    cache_id = next_cache_id();
+   eigen_mutex       = std::make_shared<QMutex>();
+   mode_cutoff       = 50.0;
    dbg_level = US_Settings::us_debug();
    base_density = 0.0;
    base_viscosity = 0.0;
@@ -295,8 +325,54 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient( const US_Math_BF::Band
    dtime_t = bfg.dtime_t;
    dtime_S = bfg.dtime_S;
    cache_id = next_cache_id();   // the caches are per thread and per id
+   eigen_mutex       = std::make_shared<QMutex>();
+   mode_cutoff       = bfg.mode_cutoff;
    total_volume = bfg.total_volume;
    lower_volume = bfg.lower_volume;
+}
+
+US_Math_BF::Band_Forming_Gradient& US_Math_BF::Band_Forming_Gradient::operator=( const US_Math_BF::Band_Forming_Gradient& bfg )
+{
+   if ( this == &bfg )
+   {
+      return *this;
+   }
+   is_empty          = bfg.is_empty;
+   key               = bfg.key;
+   meniscus          = bfg.meniscus;
+   bottom            = bfg.bottom;
+   overlay_volume    = bfg.overlay_volume;
+   overlay_thickness = bfg.overlay_thickness;
+   cp_pathlen        = bfg.cp_pathlen;
+   cp_angle          = bfg.cp_angle;
+   cosed_component   = bfg.cosed_component;
+   base_comps        = bfg.base_comps;
+   upper_comps       = bfg.upper_comps;
+   lower_comps       = bfg.lower_comps;
+   base_density      = bfg.base_density;
+   base_viscosity    = bfg.base_viscosity;
+   eigenvalues       = bfg.eigenvalues;
+   pre_calc_betas    = bfg.pre_calc_betas;
+   dens_bfg_data     = bfg.dens_bfg_data;
+   visc_bfg_data     = bfg.visc_bfg_data;
+   conc_bfg_data     = bfg.conc_bfg_data;
+   simparms          = bfg.simparms;
+   Nx                = bfg.Nx;
+   dt                = bfg.dt;
+   dbg_level         = bfg.dbg_level;
+   eig_J1b           = bfg.eig_J1b;
+   eig_Y1b           = bfg.eig_Y1b;
+   dtime_t           = bfg.dtime_t;
+   dtime_S           = bfg.dtime_S;
+   mode_cutoff       = bfg.mode_cutoff;
+   total_volume      = bfg.total_volume;
+   lower_volume      = bfg.lower_volume;
+   cache_id          = next_cache_id(); // the caches are per thread and per id
+   if ( !eigen_mutex )
+   {
+      eigen_mutex = std::make_shared<QMutex>();
+   }
+   return *this;
 }
 
 US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const US_SimulationParameters& sim_params,
@@ -310,6 +386,8 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const US_SimulationPara
    upper_comps.clear();
    lower_comps.clear();
    cache_id = next_cache_id();
+   eigen_mutex                            = std::make_shared<QMutex>();
+   mode_cutoff                            = 50.0;
    dbg_level = US_Settings::us_debug();
    base_density = 0.0;
    base_viscosity = 0.0;
@@ -484,43 +562,99 @@ void US_Math_BF::Band_Forming_Gradient::load_data( const US_DataIO::RawData *den
    conc_bfg_data = *conc;
    is_empty = false;
    Nx = dens_bfg_data.pointCount();
+   cache_id      = next_cache_id();
 }
 
 
+bool US_Math_BF::Band_Forming_Gradient::get_eigenvalues()
+{
+   const double    beta_min  = 0.01;
+   const double    beta_step = 0.01;
+   const int       n_grid    = 500000; // beta = 0.01, 0.02, ..., 5000.00
+   const int       max_iter  = 20;
+   QVector<double> roots;
 
-bool US_Math_BF::Band_Forming_Gradient::get_eigenvalues( ) {
-   double men = meniscus;
-   double bot = bottom;
-   const std::function<double(const double &)> func = [&men, &bot](const double &a) {
-      return US_Math_BF::transcendental_equation(a, men, bot);
-   };
-   // On the stack: a copy of a heap-allocated solver leaked the original
-   US_Math_BF::Secant_Solver secantSolver( 0.01, 5000, func, 0.01, GSL_DBL_EPSILON, 20 );
-   const bool return_value = secantSolver.solve_wrapper();
-   eigenvalues = secantSolver.solutions;
-   const int n_eig = eigenvalues.size();
-   pre_calc_betas.clear();
-   pre_calc_betas.reserve( n_eig );
+   // One evaluation per grid point; each sign change is refined by the secant
+   //  method, again with one evaluation per step
+   double          x_prev = 0.0;
+   double          f_prev = 0.0;
+   for ( int ii = 0; ii < n_grid; ii++ )
+   {
+      const double x = beta_min + ii * beta_step;
+      const double f = US_Math_BF::transcendental_equation( x, meniscus, bottom );
+      if ( std::fabs( f ) < GSL_DBL_EPSILON && x > 0.0 )
+      {
+         roots << x; // a root on the grid
+      }
+      if ( f_prev * f < 0.0 )
+      {
+         double x0 = x_prev;
+         double f0 = f_prev;
+         double x1 = x;
+         double f1 = f;
+         for ( int nn = 0; nn < max_iter; nn++ )
+         {
+            const double x2 = x1 - ( x1 - x0 ) * f1 / ( f1 - f0 );
+            if ( !( x2 > 0.0 ) )
+            {
+               break;
+            }
+            const double f2 = US_Math_BF::transcendental_equation( x2, meniscus, bottom );
+            if ( !std::isfinite( f2 ) )
+            {
+               break;
+            }
+            if ( std::fabs( f2 ) <= GSL_DBL_EPSILON )
+            {
+               roots << x2;
+               break;
+            }
+            if ( f2 == f1 )
+            {
+               break;
+            }
+            x0 = x1;
+            f0 = f1;
+            x1 = x2;
+            f1 = f2;
+         }
+      }
+      x_prev = x;
+      f_prev = f;
+   }
+
+   // Sorted, and one root where two are closer than the grid can tell apart
+   std::sort( roots.begin(), roots.end() );
+   eigenvalues.clear();
+   for ( const double root : roots )
+   {
+      if ( eigenvalues.isEmpty() || root - eigenvalues.last() >= beta_step + beta_step / 10.0 )
+      {
+         eigenvalues << root;
+      }
+   }
+
+   const int n_eig = static_cast<int>( eigenvalues.size() );
+   pre_calc_betas.resize( n_eig );
    eig_J1b.resize( n_eig );
    eig_Y1b.resize( n_eig );
    const double rd = meniscus + overlay_thickness;
-   for ( int i = 0; i < n_eig; i++ ) {
+   for ( int i = 0; i < n_eig; i++ )
+   {
       const double beta = eigenvalues[ i ];
-      // Bessel functions at the exact arguments: no cache
-      const double J1b  = bessel_J1( beta * bottom );
-      const double Y1b  = bessel_Y1( beta * bottom );
-      const double J1m  = bessel_J1( beta * meniscus );
-      const double Y1m  = bessel_Y1( beta * meniscus );
-      const double J1rd = bessel_J1( beta * rd );
-      const double Y1rd = bessel_Y1( beta * rd );
+      double       J1b, Y1b, J1m, Y1m, J1rd, Y1rd;
+      US_Bessel::j1y1( beta * bottom, J1b, Y1b );
+      US_Bessel::j1y1( beta * meniscus, J1m, Y1m );
+      US_Bessel::j1y1( beta * rd, J1rd, Y1rd );
       eig_J1b[ i ] = J1b;
       eig_Y1b[ i ] = Y1b;
       // norm * integral of the eigenfunction over the overlay layer, Eqs. (9)-(10)
-      pre_calc_betas.append( 1.0 / beta * ( ( rd * J1rd - meniscus * J1m ) * Y1b
-                                          + J1b * ( meniscus * Y1m - rd * Y1rd ) ) * norm( beta ) );
+      const double norm_val = ( M_PI * M_PI / 2.0 ) * sq( beta ) * sq( J1m ) / ( sq( J1m ) - sq( J1b ) );
+      const double integral = ( rd * J1rd - meniscus * J1m ) * Y1b + J1b * ( meniscus * Y1m - rd * Y1rd );
+      pre_calc_betas[i]     = 1.0 / beta * integral * norm_val;
    }
    cache_id = next_cache_id();   // values cached for the old eigenvalues are stale
-   return return_value;
+   return !eigenvalues.isEmpty();
 }
 
 double US_Math_BF::Band_Forming_Gradient::norm(const double &beta) {
@@ -540,8 +674,8 @@ const double* US_Math_BF::Band_Forming_Gradient::eigenfunction_row( const double
    ThreadCache& tc = thread_cache();
    const quint64 x_key = bits( x );
    const auto it = tc.rows.constFind( x_key );
-   if ( it != tc.rows.constEnd() ) {
-      tc.rows_reused++;
+   if ( it != tc.rows.constEnd() )
+   {
       return it.value().constData();
    }
    // Bound the memory for callers with ever-new radii
@@ -552,8 +686,9 @@ const double* US_Math_BF::Band_Forming_Gradient::eigenfunction_row( const double
    QVector<double> row( n_eig );
    double* rv = row.data();
    for ( int i = 0; i < n_eig; i++ ) {
-      const double ev_x = eigenvalues[ i ] * x;
-      rv[ i ] = bessel_J0( ev_x ) * eig_Y1b[ i ] - bessel_Y0( ev_x ) * eig_J1b[ i ];
+      double j0, y0;
+      US_Bessel::j0y0( eigenvalues[i] * x, j0, y0 );
+      rv[i] = j0 * eig_Y1b[i] - y0 * eig_J1b[i];
    }
    return tc.rows.insert( x_key, row ).value().constData();
 }
@@ -582,94 +717,83 @@ double US_Math_BF::Band_Forming_Gradient::calc_comp_conc(const double &x, const 
       return ( x > meniscus + overlay_thickness ) ? cosed_comp.concentration_offset
                                                   : cosed_comp.conc + cosed_comp.concentration_offset;
    }
-   const double exp_factor = -cosed_comp.d_coeff * diffusion_time( t, temp );
-   const double* row = eigenfunction_row( x );
-   double decay = 0.0;
-   for (int i = 0; i < eigenvalues.size(); i++) {
-      decay += pre_calc_betas[i] * row[i] * exp(exp_factor * sq(eigenvalues[i]));
+   const double  dtime      = diffusion_time( t, temp );
+   const double  exp_factor = -cosed_comp.d_coeff * dtime;
+   const int     n_modes    = modes_for( cosed_comp.d_coeff, dtime );
+   const double* row        = eigenfunction_row( x );
+   double        decay      = 0.0;
+   for ( int i = 0; i < n_modes; i++ )
+   {
+      decay += pre_calc_betas[i] * row[i] * exp( exp_factor * sq( eigenvalues[i] ) );
    }
    return eq_conc + decay * cosed_comp.conc;
 }
 
-const double* US_Math_BF::Band_Forming_Gradient::decay_weights( const double dtime ) const {
+const double* US_Math_BF::Band_Forming_Gradient::decay_weights( const double dtime ) const
+{
    // norm * overlay integral * exp(-D20 beta^2 dtime) depends on the diffusion
-   //  time only: one vector per overlay component, made once per dtime and
-   //  used at every x
-   ThreadCache& tc = thread_cache();
-   const quint64 s_key = bits( dtime );
-   const int n_eig  = eigenvalues.size();
-   const int n_comp = upper_comps.size();
-   if ( tc.decay_valid && s_key == tc.decay_t && tc.decay_w.size() == n_comp * n_eig ) {
+   //  time (and on the mode cutoff) only: one vector per overlay component, made
+   //  once per dtime and used at every x
+   ThreadCache&  tc      = thread_cache();
+   const quint64 s_key   = bits( dtime );
+   const quint64 cut_key = bits( mode_cutoff );
+   const int     n_eig   = static_cast<int>( eigenvalues.size() );
+   const int     n_comp  = static_cast<int>( upper_comps.size() );
+   if ( tc.decay_valid && s_key == tc.decay_t && cut_key == tc.decay_cut && tc.decay_w.size() == n_comp * n_eig )
+   {
       return tc.decay_w.constData();
    }
-   tc.decay_w.resize( n_comp * n_eig );
-   for ( int ci = 0; ci < n_comp; ci++ ) {
+   tc.decay_w.fill( 0.0, n_comp * n_eig );
+   for ( int ci = 0; ci < n_comp; ci++ )
+   {
       const double exp_factor = -upper_comps[ ci ].d_coeff * dtime;
-      double* w = tc.decay_w.data() + ci * n_eig;
-      for ( int i = 0; i < n_eig; i++ ) {
+      const int    n_modes    = modes_for( upper_comps[ci].d_coeff, dtime );
+      double*      w          = tc.decay_w.data() + ci * n_eig;
+      for ( int i = 0; i < n_modes; i++ )
+      {
          w[ i ] = pre_calc_betas[ i ] * exp( exp_factor * sq( eigenvalues[ i ] ) );
       }
    }
    tc.decay_t     = s_key;
+   tc.decay_cut   = cut_key;
    tc.decay_valid = true;
    return tc.decay_w.constData();
 }
 
-double US_Math_BF::Band_Forming_Gradient::comp_conc( const int ci, const double x, const double t,
-                                                     const double temp ) const {
+double US_Math_BF::Band_Forming_Gradient::comp_conc( const int ci, const double x, const double t, const double temp ) const
+{
    const US_CosedComponent& cosed_comp = upper_comps[ ci ];
-   if (t < 1){
+   if ( t < 1 )
+   {
       return ( x > meniscus + overlay_thickness ) ? cosed_comp.concentration_offset
                                                   : cosed_comp.conc + cosed_comp.concentration_offset;
    }
-   const int     n_eig = eigenvalues.size();
+   const int     n_eig   = static_cast<int>( eigenvalues.size() );
+   const double  dtime   = diffusion_time( t, temp );
+   const int     n_modes = modes_for( cosed_comp.d_coeff, dtime );
    // The row lookup can only clear the rows, not the weights: both pointers hold
    const double* row   = eigenfunction_row( x );
-   const double* w     = decay_weights( diffusion_time( t, temp ) ) + ci * n_eig;
-   double decay = 0.0;
-   for ( int i = 0; i < n_eig; i++ ) {
+   const double* w       = decay_weights( dtime ) + ci * n_eig;
+   double        decay   = 0.0;
+   for ( int i = 0; i < n_modes; i++ )
+   {
       decay += w[ i ] * row[ i ];
    }
    return calc_eq_comp_conc( cosed_comp ) + decay * cosed_comp.conc;
 }
 
-std::array<double,3> US_Math_BF::Band_Forming_Gradient::component_sums(
-   const double x, const double t, const double T, const bool use_cache ) const {
-   const ValueKey key{ bits( x ), bits( t ), bits( T ) };
-   if ( use_cache ) {
-      ThreadCache& tc = thread_cache();
-      const auto it = tc.values.find( key );
-      if ( it != tc.values.end() ) {
-         return it->second;
-      }
-   }
-   const double temp = (T>260)?T:T+K0;
-   double dens_inc = 0.0;
-   double visc_inc = 0.0;
-   double conc     = 0.0;
+std::array<double, 3> US_Math_BF::Band_Forming_Gradient::component_sums( const double x, const double t, const double T ) const
+{
+   const double temp     = ( T > 260 ) ? T : T + K0;
+   double       dens_inc = 0.0;
+   double       visc_inc = 0.0;
+   double       conc     = 0.0;
    // Only the overlay components form a gradient (see the constructor)
-   for ( int ci = 0; ci < upper_comps.size(); ci++ ) {
-      const US_CosedComponent &cosed_comp = upper_comps[ ci ];
-      const double c1 = comp_conc( ci, x, t, temp );
-      const double sqrt_c1 = sqrt(fabs(c1));
-      const double* dens_coeff = cosed_comp.dens_coeff;
-      const double* visc_coeff = cosed_comp.visc_coeff;
-      dens_inc += (dens_coeff[1] * sqrt_c1 + c1 * (dens_coeff[2] + c1 * (
-                   dens_coeff[3] + c1 * ( dens_coeff[4] + c1 * dens_coeff[5]))));
-      visc_inc += (visc_coeff[1] * sqrt_c1 + c1 * (visc_coeff[2] + c1 * (
-                   visc_coeff[3] + c1 * ( visc_coeff[4] + c1 * visc_coeff[5]))));
-      conc += c1;
+   for ( int ci = 0; ci < upper_comps.size(); ci++ )
+   {
+      add_component( upper_comps[ci], comp_conc( ci, x, t, temp ), dens_inc, visc_inc, conc );
    }
-   const std::array<double,3> sums{ dens_inc, visc_inc, conc };
-   if ( use_cache ) {
-      ThreadCache& tc = thread_cache();
-      // Bound the memory: callers on a moving time axis rarely hit old entries
-      if ( static_cast<int>( tc.values.size() ) >= max_values ) {
-         tc.values.clear();
-      }
-      tc.values.emplace( key, sums );
-   }
-   return sums;
+   return std::array<double, 3>{ dens_inc, visc_inc, conc };
 }
 
 bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
@@ -680,7 +804,7 @@ bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
    }
    // Dens and Visc hold the base buffer: add the gradient's increments
    for ( int i = 0; i < N; i++ ) {
-      const std::array<double,3> sums = component_sums( x[i], t, T, true );
+      const std::array<double, 3> sums = component_sums( x[i], t, T );
       Dens[i] += sums[ 0 ];
       Visc[i] += sums[ 1 ];
    }
@@ -693,7 +817,7 @@ bool US_Math_BF::Band_Forming_Gradient::adjust_sd(
    if (eigenvalues.isEmpty()) {
       return false;
    }
-   const std::array<double,3> sums = component_sums( x, t, T, true );
+   const std::array<double, 3> sums = component_sums( x, t, T );
    // The gradient's values are at 20 C: scale them to T as US_Math2::
    //  data_correction() does a buffer's, and correct s and D from 20,w to T
    double dens_w, visc_w;
@@ -714,7 +838,7 @@ bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
    if (eigenvalues.isEmpty()) {
       return false;
    }
-   const std::array<double,3> sums = component_sums( x, t, T, true );
+   const std::array<double, 3> sums = component_sums( x, t, T );
    dens = base_density + sums[ 0 ];
    visc = base_viscosity + sums[ 1 ];
    conc = sums[ 2 ];
@@ -771,9 +895,6 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
    // CALCULATE VALUES
    for ( int ii = 0; ii < n_step; ii++ ) // iterate over all scans
    {
-      US_DataIO::Scan dens_scan;
-      US_DataIO::Scan visc_scan;
-      US_DataIO::Scan conc_scan;
       // interpolate temperature
       while (bfg_idx < editedData->scanCount() - 1 && runtime > editedData->scanData[bfg_idx].seconds){
          bfg_idx ++;
@@ -823,39 +944,18 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
          dtime_S << sval;
          prev_scale = scale;
       }
-      dens_scan.rvalues.clear();
-      dens_scan.rvalues.resize(Nx);
-      dens_scan.temperature = temp;
-      dens_scan.rpm = rpm;
-      dens_scan.seconds = runtime;
-      dens_scan.omega2t = omega2t;
-      visc_scan.rvalues.clear();
-      visc_scan.rvalues.resize(Nx);
-      visc_scan.temperature = temp;
-      visc_scan.rpm = rpm;
-      visc_scan.seconds = runtime;
-      visc_scan.omega2t = omega2t;
-      conc_scan.rvalues.clear();
-      conc_scan.rvalues.resize(Nx);
-      conc_scan.temperature = temp;
-      conc_scan.rpm = rpm;
-      conc_scan.seconds = runtime;
-      conc_scan.omega2t = omega2t;
-      // Every radius is computed: an early stop on fixed thresholds (6 points
-      //  with |c| < 0.01 M, or rho and eta within 1e-3 of the base) froze rho
-      //  and eta at their last value, 4e-4 g/mL off.  The time weights are
-      //  shared by all radii of a scan, so each point is one dot product.
-      for ( int jj = 0; jj < Nx; jj++ )
-      {
-         // Each (x, t) of the table is visited once: no value cache
-         const std::array<double,3> sums = component_sums( visc_bfg_data.radius(jj), runtime, temp, false );
-         dens_scan.rvalues[jj] = base_density + sums[ 0 ];
-         visc_scan.rvalues[jj] = base_viscosity + sums[ 1 ];
-         conc_scan.rvalues[jj] = sums[ 2 ];
-      }
-      dens_bfg_data.scanData.append(dens_scan);
-      visc_bfg_data.scanData.append(visc_scan);
-      conc_bfg_data.scanData.append(conc_scan);
+      // The scan starts as the base buffer without the overlay's components
+      US_DataIO::Scan scan;
+      scan.temperature = temp;
+      scan.rpm         = rpm;
+      scan.seconds     = runtime;
+      scan.omega2t     = omega2t;
+      scan.rvalues.fill( base_density, Nx );
+      dens_bfg_data.scanData.append( scan );
+      scan.rvalues.fill( base_viscosity, Nx );
+      visc_bfg_data.scanData.append( scan );
+      scan.rvalues.fill( 0.0, Nx );
+      conc_bfg_data.scanData.append( scan );
       if (runtime > editedData->scanData.last().seconds){
          break;
       }
@@ -876,15 +976,107 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
       }else if (runtime > 300){
          dt_scaling += dt*0.05;
       }
-      DbgLv(3) << "BFG:CG: scan dt dt_scaling runtime" << scan_count << dt << dt_scaling << runtime
-                  << "eigenfunction rows " << thread_cache().rows.size();
+      DbgLv( 3 ) << "BFG:CG: scan dt dt_scaling runtime" << scan_count << dt << dt_scaling << runtime;
       runtime += (dt + dt_scaling);
       scan_count++;
    }
 
+   // The values.  Every radius is computed: an early stop on fixed thresholds
+   //  (6 points with |c| < 0.01 M, or rho and eta within 1e-3 of the base) froze
+   //  rho and eta at their last value, 4e-4 g/mL off
+   const int     n_scan = static_cast<int>( dens_bfg_data.scanData.size() );
+   const double* radii  = dens_bfg_data.xvalues.constData();
+   const auto    add_at = [&]( const int ss, const int jj, const US_CosedComponent& comp, const double c )
+   {
+      add_component( comp,
+                     c,
+                     dens_bfg_data.scanData[ss].rvalues[jj],
+                     visc_bfg_data.scanData[ss].rvalues[jj],
+                     conc_bfg_data.scanData[ss].rvalues[jj] );
+   };
+
+   // Before 1 s: the initial step
+   int first = 0;
+   while ( first < n_scan && dens_bfg_data.scanData[first].seconds < 1 )
+   {
+      for ( const US_CosedComponent& comp : upper_comps )
+      {
+         for ( int jj = 0; jj < Nx; jj++ )
+         {
+            const double c =
+               ( radii[jj] > meniscus + overlay_thickness ) ? comp.concentration_offset : comp.conc + comp.concentration_offset;
+            add_at( first, jj, comp, c );
+         }
+      }
+      first++;
+   }
+
+   if ( first < n_scan && !upper_comps.isEmpty() )
+   {
+      if ( eigenvalues.isEmpty() )
+      {
+         // Without eigenvalues there is no expansion: the equilibrium values
+         for ( int ss = first; ss < n_scan; ss++ )
+         {
+            for ( const US_CosedComponent& comp : upper_comps )
+            {
+               const double eq_conc = calc_eq_comp_conc( comp );
+               for ( int jj = 0; jj < Nx; jj++ )
+               {
+                  add_at( ss, jj, comp, eq_conc );
+               }
+            }
+         }
+      }
+      else
+      {
+         // The eigenfunctions at all radii, for the modes left at the first time
+         //  (the most: the diffusion time only grows).  Local, so that it is
+         //  freed once the table is done
+         const int           n_modes_max = modes_at( dtime_S[first] );
+         std::vector<double> R( static_cast<size_t>( Nx ) * n_modes_max );
+         for ( int jj = 0; jj < Nx; jj++ )
+         {
+            double* row = R.data() + static_cast<size_t>( jj ) * n_modes_max;
+            for ( int i = 0; i < n_modes_max; i++ )
+            {
+               double j0, y0;
+               US_Bessel::j0y0( eigenvalues[i] * radii[jj], j0, y0 );
+               row[i] = j0 * eig_Y1b[i] - y0 * eig_J1b[i];
+            }
+         }
+
+         // The time weights are shared by all radii of a scan, so each point is
+         //  one dot product per component
+         std::vector<double> w( n_modes_max );
+         for ( int ss = first; ss < n_scan; ss++ )
+         {
+            for ( const US_CosedComponent& comp : upper_comps )
+            {
+               const int    n_modes    = std::min( modes_for( comp.d_coeff, dtime_S[ss] ), n_modes_max );
+               const double exp_factor = -comp.d_coeff * dtime_S[ss];
+               for ( int i = 0; i < n_modes; i++ )
+               {
+                  w[i] = pre_calc_betas[i] * exp( exp_factor * sq( eigenvalues[i] ) );
+               }
+               const double eq_conc = calc_eq_comp_conc( comp );
+               for ( int jj = 0; jj < Nx; jj++ )
+               {
+                  const double* row   = R.data() + static_cast<size_t>( jj ) * n_modes_max;
+                  double        decay = 0.0;
+                  for ( int i = 0; i < n_modes; i++ )
+                  {
+                     decay += w[i] * row[i];
+                  }
+                  add_at( ss, jj, comp, eq_conc + decay * comp.conc );
+               }
+            }
+         }
+      }
+   }
+
    DbgLv(1) << "Calculated BFG for" << Nx << "radial points and" <<scan_count<<"scans";
-   DbgLv(1) << "Eigenvalues" << eigenvalues.size();
-   DbgLv(1) << "Eigenfunction rows reused: " << thread_cache().rows_reused << " rows " << thread_cache().rows.size();
+   DbgLv( 1 ) << "Eigenvalues" << eigenvalues.size();
    if ( dbg_level > 2 ) {
       DbgLv(3) << "#####################################";
       // calculate and print the integral of scan curves
@@ -928,15 +1120,15 @@ US_Math_BF::Band_Forming_Gradient::interpolateCCodiff(
       // there is nothing we can do
       return;
    }
-   // ensure the eigenvalues were calculated
-   ensure_eigenvalues();
    // check if there is already precalculated values are available, for this simparams has to be different
    // this can be checked by comparing the meshType as the default is ASTFEM and this could can only be invoked
    // from ASTFVM
    // (a table needs two scans to interpolate between)
    if ( simparms.meshType == US_SimulationParameters::ASTFEM || dens_bfg_data.scanData.size() < 2 )
    {
-      // no precalculated data is available, calculate it manually
+      // no precalculated data is available, calculate it manually; only this
+      //  needs the eigenvalues
+      ensure_eigenvalues();
       calc_dens_visc(N, x, t, temp, DensCosed, ViscCosed );
       return;
    }
@@ -1011,8 +1203,6 @@ US_Math_BF::Band_Forming_Gradient::interpolateCCodiff(
       // there is nothing we can do
       return;
    }
-   // ensure the eigenvalues were calculated
-   ensure_eigenvalues();
    // check if there is already precalculated values are available, for this simparams has to be different
    // this can be checked by comparing the meshType as the default is ASTFEM and this could can only be invoked
    // from ASTFVM
@@ -1020,10 +1210,12 @@ US_Math_BF::Band_Forming_Gradient::interpolateCCodiff(
    if ( simparms.meshType == US_SimulationParameters::ASTFEM || dens_bfg_data.scanData.size() < 2 )
    {
       // no precalculated data is available, calculate it manually; as in the
-      //  table path below, the arrays hold the base buffer and get the increments
+      //  table path below, the arrays hold the base buffer and get the increments.
+      //  Only this needs the eigenvalues
+      ensure_eigenvalues();
       for ( int ii = 0; ii < N; ii++ )
       {
-         const std::array<double,3> sums = component_sums( x[ii], t, temp, true );
+         const std::array<double, 3> sums = component_sums( x[ii], t, temp );
          DensCosed[ii] += sums[ 0 ];
          ViscCosed[ii] += sums[ 1 ];
          ConcCosed[ii] += sums[ 2 ];
@@ -1120,6 +1312,8 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient() {
    dt = 0;
    dbg_level = 1;
    cache_id = next_cache_id();
+   eigen_mutex   = std::make_shared<QMutex>();
+   mode_cutoff   = 50.0;
    total_volume = 0.0;
    lower_volume = 0.0;
 }
@@ -1439,350 +1633,56 @@ bool US_Math_BF::Secant_Solver::solve_wrapper() {
 }
 
 
-/*-*-*-*-*-*-*-*-*-*-*-* Private Section *-*-*-*-*-*-*-*-*-*-*-*/
+double US_Math_BF::bessel_J0( const double& x )
+{
+   return US_Bessel::j0( x );
+}
 
+double US_Math_BF::bessel_J1( const double& x )
+{
+   return US_Bessel::j1( x );
+}
 
-
-/* based on SLATEC besj0, 1977 version, w. fullerton */
-
-/* chebyshev expansions for Bessel functions
-
- series for bj0        on the interval  0.          to  1.60000d+01
-                                        with weighted error   7.47e-18
-                                         log weighted error  17.13
-                               significant figures required  16.98
-                                    decimal places required  17.68
-
-*/
-
-const QVector<double> US_Math_BF::bj0_data{0.100254161968939137, -0.665223007764405132, 0.248983703498281314,
-                                           -0.0332527231700357697, 0.0023114179304694015, -0.0000991127741995080,
-                                           0.0000028916708643998, -0.0000000612108586630, 0.0000000009838650793,
-                                           -0.0000000000124235515, 0.0000000000001265433, -0.0000000000000010619,
-                                           0.0000000000000000074,};
-const US_Math_BF::cheb_series US_Math_BF::bj0_cs = {US_Math_BF::bj0_data, 12, -1, 1, 9};
-
-/* based on SLATEC besj1, 1983 version, w. fullerton */
-
-/* chebyshev expansions
-
- series for bj1        on the interval  0.          to  1.60000d+01
-                                        with weighted error   4.48e-17
-                                         log weighted error  16.35
-                               significant figures required  15.77
-                                    decimal places required  16.89
-
-*/
-const QVector<double> US_Math_BF::bj1_data{-0.11726141513332787, -0.25361521830790640, 0.050127080984469569,
-                                           -0.004631514809625081, 0.000247996229415914, -0.000008678948686278,
-                                           0.000000214293917143, -0.000000003936093079, 0.000000000055911823,
-                                           -0.000000000000632761, 0.000000000000005840, -0.000000000000000044,};
-const US_Math_BF::cheb_series US_Math_BF::bj1_cs = {US_Math_BF::bj1_data, 11, -1, 1, 8};
-
-/* based on SLATEC besy0, 1980 version, w. fullerton */
-
-/* chebyshev expansions
-
- series for by0        on the interval  0.          to  1.60000d+01
-                                        with weighted error   1.20e-17
-                                         log weighted error  16.92
-                               significant figures required  16.15
-                                    decimal places required  17.48
-*/
-
-const QVector<double> US_Math_BF::by0_data{-0.011277839392865573, -0.128345237560420350, -0.104378847997942490,
-                                           0.023662749183969695, -0.002090391647700486, 0.000103975453939057,
-                                           -0.000003369747162423, 0.000000077293842676, -0.000000001324976772,
-                                           0.000000000017648232, -0.000000000000188105, 0.000000000000001641,
-                                           -0.000000000000000011};
-const US_Math_BF::cheb_series US_Math_BF::by0_cs = {US_Math_BF::by0_data, 12, -1, 1, 8};
-
-/* based on SLATEC besy1, 1977 version, w. fullerton */
-
-/* chebyshev expansions
-
- series for by1        on the interval  0.          to  1.60000d+01
-                                        with weighted error   1.87e-18
-                                         log weighted error  17.73
-                               significant figures required  17.83
-                                    decimal places required  18.30
-*/
-
-const QVector<double> US_Math_BF::by1_data{0.03208047100611908629, 1.262707897433500450, 0.00649996189992317500,
-                                           -0.08936164528860504117, 0.01325088122175709545, -0.00089790591196483523,
-                                           0.00003647361487958306, -0.00000100137438166600, 0.00000001994539657390,
-                                           -0.00000000030230656018, 0.00000000000360987815, -0.00000000000003487488,
-                                           0.00000000000000027838, -0.00000000000000000186};
-const US_Math_BF::cheb_series US_Math_BF::by1_cs = {US_Math_BF::by1_data, 13, -1, 1, 10};
-
-/* chebyshev expansions for amplitude and phase
-   functions used in bessel evaluations
-
-   These are the same for J0,Y0 and for J1,Y1, so
-   they sit outside those functions.
-*/
-
-const QVector<double> US_Math_BF::bm0_data{0.09284961637381644, -0.00142987707403484, 0.00002830579271257,
-                                           -0.00000143300611424, 0.00000012028628046, -0.00000001397113013,
-                                           0.00000000204076188, -0.00000000035399669, 0.00000000007024759,
-                                           -0.00000000001554107, 0.00000000000376226, -0.00000000000098282,
-                                           0.00000000000027408, -0.00000000000008091, 0.00000000000002511,
-                                           -0.00000000000000814, 0.00000000000000275, -0.00000000000000096,
-                                           0.00000000000000034, -0.00000000000000012, 0.00000000000000004};
-const US_Math_BF::cheb_series US_Math_BF::_gsl_sf_bessel_amp_phase_bm0_cs = {US_Math_BF::bm0_data, 20, -1, 1, 10};
-
-const QVector<double> US_Math_BF::bth0_data{-0.24639163774300119, 0.001737098307508963, -0.000062183633402968,
-                                            0.000004368050165742, -0.000000456093019869, 0.000000062197400101,
-                                            -0.000000010300442889, 0.000000001979526776, -0.000000000428198396,
-                                            0.000000000102035840, -0.000000000026363898, 0.000000000007297935,
-                                            -0.000000000002144188, 0.000000000000663693, -0.000000000000215126,
-                                            0.000000000000072659, -0.000000000000025465, 0.000000000000009229,
-                                            -0.000000000000003448, 0.000000000000001325, -0.000000000000000522,
-                                            0.000000000000000210, -0.000000000000000087, 0.000000000000000036};
-const US_Math_BF::cheb_series US_Math_BF::_gsl_sf_bessel_amp_phase_bth0_cs = {US_Math_BF::bth0_data, 23, -1, 1, 12};
-
-const QVector<double> US_Math_BF::bm1_data{0.1047362510931285, 0.00442443893702345, -0.00005661639504035,
-                                           0.00000231349417339, -0.00000017377182007, 0.00000001893209930,
-                                           -0.00000000265416023, 0.00000000044740209, -0.00000000008691795,
-                                           0.00000000001891492, -0.00000000000451884, 0.00000000000116765,
-                                           -0.00000000000032265, 0.00000000000009450, -0.00000000000002913,
-                                           0.00000000000000939, -0.00000000000000315, 0.00000000000000109,
-                                           -0.00000000000000039, 0.00000000000000014, -0.00000000000000005,};
-const US_Math_BF::cheb_series US_Math_BF::_gsl_sf_bessel_amp_phase_bm1_cs = {US_Math_BF::bm1_data, 20, -1, 1, 10};
-
-const QVector<double> US_Math_BF::bth1_data{0.74060141026313850, -0.004571755659637690, 0.000119818510964326,
-                                            -0.000006964561891648, 0.000000655495621447, -0.000000084066228945,
-                                            0.000000013376886564, -0.000000002499565654, 0.000000000529495100,
-                                            -0.000000000124135944, 0.000000000031656485, -0.000000000008668640,
-                                            0.000000000002523758, -0.000000000000775085, 0.000000000000249527,
-                                            -0.000000000000083773, 0.000000000000029205, -0.000000000000010534,
-                                            0.000000000000003919, -0.000000000000001500, 0.000000000000000589,
-                                            -0.000000000000000237, 0.000000000000000097, -0.000000000000000040,};
-const US_Math_BF::cheb_series US_Math_BF::_gsl_sf_bessel_amp_phase_bth1_cs = {US_Math_BF::bth1_data, 23, -1, 1, 12};
-
-
-double US_Math_BF::cheb_eval(const cheb_series *cheb_series, const double &x) {
-   double d = 0.0;
-   double dd = 0.0;
-
-   const double y = (2.0 * x - cheb_series->a - cheb_series->b) / (cheb_series->b - cheb_series->a);
-   const double y2 = 2.0 * y;
-
-
-   for (int j = cheb_series->order; j >= 1; j--) {
-      const double temp = d;
-      d = y2 * d - dd + cheb_series->c[j];
-      dd = temp;
-   }
-
+double US_Math_BF::bessel_Y0( const double& x )
+{
+   if ( x <= 0.0 )
    {
-      d = y * d - dd + 0.5 * cheb_series->c[0];
+      return NAN; // domain error
    }
-
-   return d;
+   return US_Bessel::y0( x );
 }
 
-double US_Math_BF::bessel_asymp_Mnu(const double &nu, const double &x) {
-   const double r      = 2.0 * nu / x;
-   const double r2     = r * r;
-   const double x2     = x * x;
-   const double term1  = (r2 - 1.0 / x2) / 8.0;
-   const double term2  = (r2 - 1.0 / x2) * (r2 - 9.0 / x2) * 3.0 / 128.0;
-   const double Mnu2_c = 2.0 / (M_PI) * (1.0 + term1 + term2);
-   const double result = sqrt( Mnu2_c ) / sqrt( x ); /* will never underflow this way */
-   return result;
-}
-
-double US_Math_BF::bessel_asymp_thetanu_corr(const double &nu, const double &x) {
-   const double r      = 2.0 * nu / x;
-   const double r2     = r * r;
-   const double x2     = x * x;
-   const double term1  = x * (r2 - 1.0 / x2) / 8.0;
-   const double term2  = x * (r2 - 1.0 / x2) * (r2 - 25.0 / x2) / 384.0;
-   const double result = ( -0.25 * M_PI + term1 + term2 );
-   return result;
-}
-
-double US_Math_BF::bessel_cos_pi4(const double &y, const double &eps) {
-   const double sy = sin(y);
-   const double cy = cos(y);
-   const double s = sy + cy;
-   const double d = sy - cy;
-   double seps;
-   double ceps;
-   if (fabs(eps) < GSL_ROOT5_DBL_EPSILON) {
-      const double e2 = eps * eps;
-      seps = eps * (1.0 - e2 / 6.0 * (1.0 - e2 / 20.0));
-      ceps = 1.0 - e2 / 2.0 * (1.0 - e2 / 12.0);
-   } else {
-      seps = sin(eps);
-      ceps = cos(eps);
+double US_Math_BF::bessel_Y1( const double& x )
+{
+   if ( x <= 0.0 )
+   {
+      return NAN; // domain error
    }
-   const double result = (ceps * s - seps * d) / M_SQRT2;
-   return result;
+   return US_Bessel::y1( x );
 }
 
-double US_Math_BF::bessel_sin_pi4(const double &y, const double &eps) {
-   const double sy = sin(y);
-   const double cy = cos(y);
-   const double s = sy + cy;
-   const double d = sy - cy;
-   double seps;
-   double ceps;
-   if (fabs(eps) < GSL_ROOT5_DBL_EPSILON) {
-      const double e2 = eps * eps;
-      seps = eps * (1.0 - e2 / 6.0 * (1.0 - e2 / 20.0));
-      ceps = 1.0 - e2 / 2.0 * (1.0 - e2 / 12.0);
-   } else {
-      seps = sin(eps);
-      ceps = cos(eps);
-   }
-   const double result = (ceps * d + seps * s) / M_SQRT2;
-   return result;
-}
-
-double US_Math_BF::bessel_J0(const double &x) {
-   double result;
-   const double y = fabs(x);
-
-   /* CHECK_POINTER(result) */
-
-   if (y < 2.0 * GSL_SQRT_DBL_EPSILON) {
-      result = 1.0;
-      return result;
-   } else if (y <= 4.0) {
-      return US_Math_BF::cheb_eval(&US_Math_BF::bj0_cs, 0.125 * y * y - 1.0);
-   } else {
-      const double z = 32.0 / (y * y) - 1.0;
-      const double ca = cheb_eval(&US_Math_BF::_gsl_sf_bessel_amp_phase_bm0_cs, z);
-      const double ct = cheb_eval(&US_Math_BF::_gsl_sf_bessel_amp_phase_bth0_cs, z);
-      const double cp = bessel_cos_pi4(y, ct / y);
-      const double sqrty = sqrt(y);
-      const double ampl = (0.75 + ca) / sqrty;
-      result = ampl * cp;
-      return result;
+void US_Math_BF::bessel_J0Y0( const double x, double& j0, double& y0 )
+{
+   US_Bessel::j0y0( x, j0, y0 );
+   if ( x <= 0.0 )
+   {
+      y0 = NAN;
    }
 }
 
-double US_Math_BF::bessel_J1(const double &x) {
-   double result;
-   const double y = fabs(x);
-
-   /* CHECK_POINTER(result) */
-
-   // underflow error or J1(0) = 0
-   if (y < 2.0 * GSL_DBL_MIN) {
-      result = 0.0;
-      return result;
-   } else if (y < ROOT_EIGHT * GSL_SQRT_DBL_EPSILON) {
-      result = 0.5 * x;
-      return result;
-   } else if (y < 4.0) {
-      const double c = cheb_eval( &US_Math_BF::bj1_cs, 0.125 * y * y - 1.0 );
-      result   = x * (0.25 + c);
-      return result;
-   } else {
-      /* Because the leading term in the phase is y,
-       * which we assume is exactly known, the error
-       * in the cos() evaluation is bounded.
-       */
-      const double z = 32.0 / (y * y) - 1.0;
-      const double ca = cheb_eval(&_gsl_sf_bessel_amp_phase_bm1_cs, z);
-      const double ct = cheb_eval(&_gsl_sf_bessel_amp_phase_bth1_cs, z);
-      const double sp = bessel_sin_pi4(y, ct / y);
-      const double sqrty = sqrt(y);
-      const double ampl = (0.75 + ca) / sqrty;
-      result = (x < 0.0 ? -ampl : ampl) * sp;
-      return result;
+void US_Math_BF::bessel_J1Y1( const double x, double& j1, double& y1 )
+{
+   US_Bessel::j1y1( x, j1, y1 );
+   if ( x <= 0.0 )
+   {
+      y1 = NAN;
    }
 }
 
-double US_Math_BF::bessel_Y0(const double &x) {
-   double           result;
-   constexpr double two_over_pi = 2.0 / M_PI;
-   constexpr double xmax        = 1.0 / GSL_DBL_EPSILON;
-
-   /* CHECK_POINTER(result) */
-
-   if (x <= 0.0) { // domain error
-      result = NAN;
-      return result;
-   } else if (x < 4.0) {
-      const double J0 = bessel_J0( x );
-      const double c  = cheb_eval( &by0_cs, 0.125 * x * x - 1.0 );
-      result    = two_over_pi * (-M_LN2 + log(x)) * J0 + 0.375 + c;
-      return result;
-   } else if (x < xmax) {
-      /* The Leading behavior of phase is x, which is exact,
-       * so the error is bounded.
-       */
-      const double z     = 32.0 / (x * x) - 1.0;
-      const double c1    = cheb_eval( &_gsl_sf_bessel_amp_phase_bm0_cs, z );
-      const double c2    = cheb_eval( &_gsl_sf_bessel_amp_phase_bth0_cs, z );
-      const double sp    = bessel_sin_pi4( x, c2 / x );
-      const double sqrtx = sqrt(x);
-      const double ampl  = (0.75 + c1) / sqrtx;
-      result             = ampl * sp;
-      return result;
-   } else { // underflow error
-      result = 0.0;
-      return result;
-   }
+double US_Math_BF::transcendental_equation( const double& x, const double& a, const double& b )
+{
+   double ja, ya, jb, yb;
+   US_Bessel::j1y1( x * a, ja, ya );
+   US_Bessel::j1y1( x * b, jb, yb );
+   return ja * yb - jb * ya;
 }
-
-double US_Math_BF::bessel_Y1(const double &x) {
-   double           result;
-   constexpr double two_over_pi = 2.0 / M_PI;                 // = 0.6366198
-   constexpr double xmin        = 1.571 * GSL_DBL_MIN;        /*exp ( amax1(alog(r1mach(1)), -alog(r1mach(2)))+.01)
-   = 3.495591E-308*/
-   constexpr double x_small     = 2.0 * GSL_SQRT_DBL_EPSILON; // = 2.980232E-8
-   constexpr double xmax        = 1.0 / GSL_DBL_EPSILON;      // = 4.5036E15
-
-   /* CHECK_POINTER(result) */
-
-   if (x <= 0.0) { // domain error
-      result = NAN;
-      return result;
-   } else if (x < xmin) { // overflow error
-      result = INFINITY;
-      return result;
-   } else if (x < x_small) {
-      const double lnterm = log(0.5 * x);
-      const double J1     = bessel_J1( x );
-      const double c      = cheb_eval( &by1_cs, -1.0 );
-      result              = two_over_pi * lnterm * J1 + (0.5 + c) / x;
-      return result;
-   } else if (x < 4.0) {
-      const double lnterm = log(0.5 * x);
-      const double c = cheb_eval(&by1_cs, 0.125 * x * x - 1.0);
-      const double J1 = bessel_J1(x);
-      result = two_over_pi * lnterm * J1 + (0.5 + c) / x;
-      return result;
-   } else if (x < xmax) {
-      const double z = 32.0 / (x * x) - 1.0;
-      const double ca = cheb_eval(&_gsl_sf_bessel_amp_phase_bm1_cs, z);
-      const double ct = cheb_eval(&_gsl_sf_bessel_amp_phase_bth1_cs, z);
-      const double cp = bessel_cos_pi4(x, ct / x);
-      const double sqrtx = sqrt(x);
-      const double ampl = (0.75 + ca) / sqrtx;
-      result = -ampl * cp;
-      return result;
-   } else { // underflow error
-      result = 0.0;
-      return result;
-   }
-}
-
-double US_Math_BF::transcendental_equation(const double &x, const double &a, const double &b) {
-   const double xa = x * a;
-   const double xb = x * b;
-   const double y1 = bessel_J1(xa) * bessel_Y1(xb);
-   const double y2 = bessel_J1(xb) * bessel_Y1(xa);
-   return y1 - y2;
-}
-
-
-
-
-
-
