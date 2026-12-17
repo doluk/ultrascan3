@@ -9,6 +9,7 @@
 #include "us_gui_settings.h"
 #include "us_investigator.h"
 #include "us_math2.h"
+#include "us_math_bf.h"
 #include "us_notify.h"
 #include "us_settings.h"
 #include "us_table.h"
@@ -2518,6 +2519,52 @@ void US_BufferGuiNew::newCanceled()
    emit newBufCanceled();
 }
 
+// Write finalized cosedimenting coefficients back into the buffer's component list
+void US_BufferGuiNew::finalize_cosed_components( QList<US_CosedComponent>&               comps,
+                                                 const QMap<QString, US_CosedComponent>& upper_cosed,
+                                                 const QMap<QString, US_CosedComponent>& lower_cosed,
+                                                 const QMap<QString, US_CosedComponent>& base,
+                                                 double                                  base_dens,
+                                                 double                                  base_visc )
+{
+   for ( US_CosedComponent& cc : comps )
+   {
+      cc.GUID          = US_Util::new_guid();
+      cc.dens_coeff[0] = base_dens;
+      cc.visc_coeff[0] = base_visc;
+
+      // The entered values: an upper excess also applies to the lower entry of
+      //  the same name; base components are never taken from the lower part
+      const bool is_upper = upper_cosed.contains( cc.name );
+      const bool is_lower = !is_upper && lower_cosed.contains( cc.name ) && !base.contains( cc.name );
+
+      if ( is_upper || is_lower )
+      {
+         const US_CosedComponent entered = is_upper ? upper_cosed.value( cc.name ) : lower_cosed.value( cc.name );
+         cc.s_coeff                      = entered.s_coeff;
+         cc.d_coeff                      = entered.d_coeff;
+         cc.vbar                         = entered.vbar;
+         for ( int ii = 1; ii < 6; ii++ )
+         {
+            cc.dens_coeff[ii] = entered.dens_coeff[ii];
+            cc.visc_coeff[ii] = entered.visc_coeff[ii];
+         }
+      }
+      else
+      {
+         // Part of the base buffer, or vanished from both parts: keep the
+         //  component for later edits, with default values
+         cc.s_coeff = 0.0;
+         cc.d_coeff = 0.0;
+         for ( int ii = 1; ii < 6; ii++ )
+         {
+            cc.dens_coeff[ii] = 0.0;
+            cc.visc_coeff[ii] = 0.0;
+         }
+      }
+   }
+}
+
 // Slot to accept edited buffer
 void US_BufferGuiNew::newAccepted()
 {
@@ -2535,60 +2582,11 @@ void US_BufferGuiNew::newAccepted()
       // process the raw input cosed components
       QMap<QString, US_CosedComponent> upper_cosed;
       QMap<QString, US_CosedComponent> lower_cosed;
-      for (US_CosedComponent i: buffer->cosed_component) {
-         if (!i.overlaying && upper_cosed.contains(i.name)) {
-            // the current component is in the lower part, but there is another component with the same name in the
-            // overlaying section of the band forming gradient
-            US_CosedComponent j = upper_cosed[i.name];
-            if (j.conc > i.conc) {
-               // the concentration is higher in upper part, move it completely to the upper part and set the
-               // concentration to the excess concentration
-               j.conc = j.conc - i.conc;
-               upper_cosed[j.name] = j;
-               continue;
-            } else if (fabs(j.conc - i.conc) < GSL_ROOT5_DBL_EPSILON) {
-               // the concentration of both components is roughly equal, remove the component from the upper and lower part
-               upper_cosed.remove(j.name);
-               continue;
-            } else {
-               j.conc = i.conc - j.conc;
-               lower_cosed[j.name] = j;
-               upper_cosed.remove(j.name);
-               continue;
-            }
-         }
-         if (i.overlaying && lower_cosed.contains(i.name)) {
-            // the current component is in the lower part, but there is another component with the same name in the
-            // overlaying section of the band forming gradient
-            US_CosedComponent j = lower_cosed[i.name];
-            if (j.conc > i.conc) {
-               // the concentration is higher in lower part, move it completely to the lower part and set the
-               // concentration to the excess concentration
-               j.conc = j.conc - i.conc;
-               lower_cosed[j.name] = j;
-               continue;
-            } else if (fabs(j.conc - i.conc) < GSL_ROOT5_DBL_EPSILON) {
-               // the concentration of both components is roughly equal, remove the component from the upper and lower part
-               lower_cosed.remove(j.name);
-               continue;
-            } else {
-               j.conc = i.conc - j.conc;
-               upper_cosed[j.name] = j;
-               lower_cosed.remove(j.name);
-               continue;
-            }
-         }
-         if (i.overlaying)
-         {
-            upper_cosed[i.name] = i.clone();
-         }
-         else
-         {
-            lower_cosed[i.name] = i.clone();
-         }
-      }
+      QMap<QString, US_CosedComponent> equal_cosed;
+      US_Math_BF::split_cosed_layers( buffer->cosed_component, upper_cosed, lower_cosed, equal_cosed );
       QMap<QString, US_CosedComponent> base;
-      if (lower_cosed.size() > 1){
+      if ( lower_cosed.size() + equal_cosed.size() > 1 && !lower_cosed.isEmpty() )
+      {
          foreach (QString key, lower_cosed.keys())
          {
             US_CosedComponent cosed_comp = lower_cosed.value(key);
@@ -2617,15 +2615,19 @@ void US_BufferGuiNew::newAccepted()
           base[cosed_comp.name] = cosed_comp.clone();
       }
 
-      // Determine the base of the buffer
-
-      for (US_CosedComponent cosed_comp: buffer->cosed_component) {
-         if (cosed_comp.overlaying) { continue; } // overlaying components can't be part of the base of the buffer
-         if (lower_cosed.contains(cosed_comp.name) &&
-             (fabs(lower_cosed[cosed_comp.name].conc - cosed_comp.conc) < GSL_ROOT5_DBL_EPSILON)
-             && lower_cosed.value(cosed_comp.name).s_coeff == 0.0
-             && lower_cosed.value(cosed_comp.name).d_coeff == 0.0) {
-            // the concentration matches the original one entered. -> part of the buffer base
+      // Determine the base of the buffer: lower-only components which neither
+      //  diffuse nor sediment, and those at equal concentration in both parts
+      for ( const US_CosedComponent& cosed_comp : lower_cosed )
+      {
+         if ( cosed_comp.concentration_offset == 0.0 && cosed_comp.s_coeff == 0.0 && cosed_comp.d_coeff == 0.0 )
+         {
+            base[cosed_comp.name] = cosed_comp;
+         }
+      }
+      for ( const US_CosedComponent& cosed_comp : equal_cosed )
+      {
+         if ( cosed_comp.s_coeff == 0.0 && cosed_comp.d_coeff == 0.0 )
+         {
             base[cosed_comp.name] = cosed_comp;
          }
       }
@@ -2665,26 +2667,32 @@ void US_BufferGuiNew::newAccepted()
          DbgLv(1) << "Set cosed component properties: s " << QString::number(cosed_comp.s_coeff, 'f', 5)
                   << ", D: " << QString::number(cosed_comp.d_coeff, 'f', 5);
       }
-      if (lower_cosed.size() > 1){
-          foreach (QString key, lower_cosed.keys()){
-              US_CosedComponent cosed_comp = lower_cosed.value(key);
-              // construct excess buffer
-              QList<US_CosedComponent> excess_buffer;
-              for (US_CosedComponent& excess_comp : buffer->cosed_component){
-                  // append all cosed comps which are not overlaying and not the component itself
-                  if (cosed_comp.name != excess_comp.name && !excess_comp.overlaying){
-                      excess_buffer << excess_comp;
-                  }
-              }
-              DbgLv(1) << "Pre request cosed component properties: s " << QString::number(cosed_comp.s_coeff, 'f', 5)
-                       << ", D: " << QString::number(cosed_comp.d_coeff, 'f', 5);
-              US_CosedComponentRequester* coseddiag = new US_CosedComponentRequester(base, excess_buffer,&cosed_comp);
-              coseddiag -> exec();
-              qApp->processEvents();
-              lower_cosed[key] = cosed_comp;
-              DbgLv(1) << "Set cosed component properties: s " << QString::number(cosed_comp.s_coeff, 'f', 5)
-                       << ", D: " << QString::number(cosed_comp.d_coeff, 'f', 5);
-          }
+      // Base components were entered with the base buffer and are not asked for again
+      foreach ( QString key, lower_cosed.keys() )
+      {
+         if ( base.contains( key ) )
+         {
+            continue;
+         }
+         US_CosedComponent        cosed_comp = lower_cosed.value( key );
+         // construct excess buffer
+         QList<US_CosedComponent> excess_buffer;
+         for ( const US_CosedComponent& excess_comp : buffer->cosed_component )
+         {
+            // append all cosed comps which are not overlaying and not the component itself
+            if ( cosed_comp.name != excess_comp.name && !excess_comp.overlaying )
+            {
+               excess_buffer << excess_comp;
+            }
+         }
+         DbgLv( 1 ) << "Pre request cosed component properties: s " << QString::number( cosed_comp.s_coeff, 'f', 5 )
+                    << ", D: " << QString::number( cosed_comp.d_coeff, 'f', 5 );
+         US_CosedComponentRequester* coseddiag = new US_CosedComponentRequester( base, excess_buffer, &cosed_comp );
+         coseddiag->exec();
+         qApp->processEvents();
+         lower_cosed[key] = cosed_comp;
+         DbgLv( 1 ) << "Set cosed component properties: s " << QString::number( cosed_comp.s_coeff, 'f', 5 )
+                    << ", D: " << QString::number( cosed_comp.d_coeff, 'f', 5 );
       }
 
       // Set density and viscosity to the base buffer to break no other existing code
@@ -2693,54 +2701,8 @@ void US_BufferGuiNew::newAccepted()
       buffer->viscosity = base_visc;
       // update buffer->cosed_component & buffer->cosed_componentID
       cosed_component_list.clear();
-      for (US_CosedComponent &i: buffer->cosed_component) {
-         i.GUID = US_Util::new_guid();
-         US_CosedComponent cosed_comp;
-         if (i.overlaying && upper_cosed.contains(i.name)) {
-            // get the cosed component with the user input
-            cosed_comp = upper_cosed[i.name];
-            // assign s & D
-            i.s_coeff = cosed_comp.s_coeff;
-            i.d_coeff = cosed_comp.d_coeff;
-            i.vbar    = cosed_comp.vbar;      // entered with s and D; was never saved
-            // assign dens_coeff & visc_coeff
-            i.dens_coeff[0] = base_dens;
-            i.visc_coeff[0] = base_visc;
-            for (int ii = 1; ii < 6; ii++) { // Initialize other coefficients to zero
-               i.dens_coeff[ii] = cosed_comp.dens_coeff[ii];
-               i.visc_coeff[ii] = cosed_comp.visc_coeff[ii];
-            }
-         } else if (!i.overlaying && upper_cosed.contains(i.name)) {
-            // special case, the component is in both sections but as excess in the upper.
-            // We copy the details from the upper one
-            // get the cosed component with the user input
-            cosed_comp = upper_cosed[i.name];
-            // assign s & D
-            i.s_coeff = cosed_comp.s_coeff;
-            i.d_coeff = cosed_comp.d_coeff;
-            i.vbar    = cosed_comp.vbar;      // entered with s and D; was never saved
-            // assign dens_coeff & visc_coeff
-            i.dens_coeff[0] = base_dens;
-            i.visc_coeff[0] = base_visc;
-            for (int ii = 1; ii < 6; ii++) { // Initialize other coefficients to zero
-               i.dens_coeff[ii] = cosed_comp.dens_coeff[ii];
-               i.visc_coeff[ii] = cosed_comp.visc_coeff[ii];
-            }
-         } else {
-            // the component is either vanishing in the excess (neither part of the base buffer nor upper or lower part)
-            // set everything to the default values
-            // keep it for later edits or code changes (and the space needed is minimal)
-            i.s_coeff = 0.0;
-            i.d_coeff = 0.0;
-            i.dens_coeff[0] = base_dens;
-            i.visc_coeff[0] = base_visc;
-            for (int ii = 1; ii < 6; ii++) { // Initialize other coefficients to zero
-               i.dens_coeff[ii] = 0.0;
-               i.visc_coeff[ii] = 0.0;
-            }
-         }
-      }
-      }
+      finalize_cosed_components( buffer->cosed_component, upper_cosed, lower_cosed, base, base_dens, base_visc );
+   }
    // A failed save shows its error and keeps the entered buffer on New for
    //  retry or Cancel
    if ( from_db )

@@ -26,9 +26,15 @@ US_BaseBufferRequester::US_BaseBufferRequester(QMap<QString, US_CosedComponent> 
       if (i != 0) { buffer_list += ", "; }
       buffer_list += cosed.name + " (" + QString::number(cosed.conc * 1000, 'f', 3) + " mM)";
    }
-   US_CosedComponent cosed = base_comps.last();
-   if (base_comps.count() > 1) { buffer_list += " and "; }
-   buffer_list += cosed.name + " (" + QString::number(cosed.conc * 1000, 'f', 3) + " mM)";
+   if ( !base_comps.isEmpty() )
+   {
+      US_CosedComponent cosed = base_comps.last();
+      if ( base_comps.count() > 1 )
+      {
+         buffer_list += " and ";
+      }
+      buffer_list += cosed.name + " (" + QString::number( cosed.conc * 1000, 'f', 3 ) + " mM)";
+   }
 
    QString description_text = tr("The base of the buffer is a solution, containing ") + buffer_list + ".\n\n" +
                               tr("Please enter the density and viscosity of this solution.\n") +
@@ -101,6 +107,7 @@ US_CosedComponentRequester::US_CosedComponentRequester(QMap<QString, US_CosedCom
       if (i != 0) { buffer_list += ", "; }
       buffer_list += cosed.name + " (" + QString::number(cosed.conc * 1000, 'f', 3) + " mM)";
    }
+   if ( !base_comps.isEmpty() )
    {
       US_CosedComponent cosed = base_comps.last();
       if (base_comps.count() > 1) { buffer_list += " and "; }
@@ -115,6 +122,7 @@ US_CosedComponentRequester::US_CosedComponentRequester(QMap<QString, US_CosedCom
       if (i != 0) { excess_list += ", "; }
       excess_list += cosed.name + " (" + QString::number(cosed.conc * 1000, 'f', 3) + " mM)";
    }
+   if ( !excess_comps.isEmpty() )
    {
       US_CosedComponent cosed = excess_comps.last();
       if (excess_comps.count() > 1) { excess_list += " and "; }
@@ -264,7 +272,8 @@ US_LowerCosedComponentRequester::US_LowerCosedComponentRequester(QList<US_CosedC
                                                        US_CosedComponent* comp_) : US_WidgetsDialog(nullptr, Qt::WindowFlags()),
                                                                                    excess_comps(excess_comps_),
                                                                                    comp(comp_) {
-   if (base_comps.count() == 0 || excess_comps.count() == 0) {
+   if ( excess_comps.isEmpty() )
+   {
       this->close();
    }
    setWindowTitle(tr("Cosedimenting Component Loader Dialog"));
@@ -282,6 +291,7 @@ US_LowerCosedComponentRequester::US_LowerCosedComponentRequester(QList<US_CosedC
       if (i != 0) { excess_list += ", "; }
       excess_list += cosed.name + " (" + QString::number(cosed.conc * 1000, 'f', 3) + " mM)";
    }
+   if ( !excess_comps.isEmpty() )
    {
       US_CosedComponent cosed = excess_comps.last();
       if (excess_comps.count() > 1) { excess_list += " and "; }

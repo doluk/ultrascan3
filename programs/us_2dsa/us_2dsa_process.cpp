@@ -431,83 +431,19 @@ void US_2dsaProcess::calculate_cosedimenting_component()
       cosed_model.components.clear();
       US_Model cosed_model_tmp = model;
       cosed_model_tmp.coSedSolute = -1;
-      double base_density = 0.0;
-      double base_viscosity = 0.0;
-      QMap<QString, US_CosedComponent> upper_cosed;
-      QMap<QString, US_CosedComponent> lower_cosed;
-      QList<QString> base_comps;
       foreach (US_CosedComponent i,  cosed_components) {
          DbgLv(1) << "buff dens_coeff" << i.dens_coeff[ 0 ] << i.dens_coeff[ 1 ] << i.dens_coeff[ 2 ]
                   << i.dens_coeff[ 3 ] << i.dens_coeff[ 4 ] << i.dens_coeff[ 5 ];
          DbgLv(1) << "buff visc_coeff" << i.visc_coeff[ 0 ] << i.visc_coeff[ 1 ] << i.visc_coeff[ 2 ]
                   << i.visc_coeff[ 3 ] << i.visc_coeff[ 4 ] << i.visc_coeff[ 5 ];
-         if ( !i.overlaying && upper_cosed.contains(i.name)) {
-            // the current component is in the lower part, but there is another component with the same name in the
-            // overlaying section of the band forming gradient
-            US_CosedComponent j = upper_cosed[ i.name ];
-            if ( j.conc > i.conc ) {
-               // the concentration is higher in upper part, move it completely to the upper part and set the
-               // concentration to the excess concentration
-               j.conc = j.conc - i.conc;
-               upper_cosed[ j.name ] = j;
-               continue;
-            } else if ( fabs(j.conc - i.conc) < GSL_ROOT5_DBL_EPSILON ) {
-               // the concentration of both components is roughly equal, remove the component from the upper and lower part
-               upper_cosed.remove(j.name);
-               continue;
-            } else {
-               j.conc = i.conc - j.conc;
-               lower_cosed[ j.name ] = j;
-               upper_cosed.remove(j.name);
-               continue;
-            }
-         }
-         if ( i.overlaying && lower_cosed.contains(i.name)) {
-            // the current component is in the lower part, but there is another component with the same name in the
-            // overlaying section of the band forming gradient
-            US_CosedComponent j = lower_cosed[ i.name ];
-            if ( j.conc > i.conc ) {
-               // the concentration is higher in lower part, move it completely to the lower part and set the
-               // concentration to the excess concentration
-               j.conc = j.conc - i.conc;
-               lower_cosed[ j.name ] = j;
-               continue;
-            } else if ( fabs(j.conc - i.conc) < GSL_ROOT5_DBL_EPSILON ) {
-               // the concentration of both components is roughly equal, remove the component from the upper and lower part
-               lower_cosed.remove(j.name);
-               continue;
-            } else {
-               j.conc = i.conc - j.conc;
-               upper_cosed[ j.name ] = j;
-               lower_cosed.remove(j.name);
-               continue;
-            }
-         }
-         if ( i.overlaying )
-            upper_cosed[ i.name ] = i;
-         else
-            lower_cosed[ i.name ] = i;
-
       }
-      // Determine the base of the buffer
-      foreach (US_CosedComponent cosed_comp, cosed_components) {
-         if ( cosed_comp.overlaying ) { continue; } // overlaying components can't be part of the base of the buffer
-         if ( lower_cosed.contains(cosed_comp.name) &&
-              (fabs(lower_cosed[ cosed_comp.name ].conc - cosed_comp.conc) < GSL_ROOT5_DBL_EPSILON) &&
-              cosed_comp.s_coeff == 0.0 && cosed_comp.d_coeff == 0.0 ) {
-            // the concentration matches the original one entered. -> part of the buffer base
-            base_comps << cosed_comp.GUID + cosed_comp.componentID;
-            base_density += cosed_comp.dens_coeff[ 0 ];
-            base_viscosity += cosed_comp.visc_coeff[ 0 ];
-         }
-      }
-      // Every cosedimenting component carries the base buffer's density and
-      //  viscosity as coefficient 0 (us_buffer_gui writes base_dens into each):
-      //  the base is their mean, not their sum
-      if ( !base_comps.isEmpty() )
+      // Split into base, upper and lower parts
+      const US_Math_BF::CosedPartition part = US_Math_BF::partition_cosed_components( cosed_components );
+      double base_density   = ( part.base_density != 0.0 ) ? part.base_density : dsets[0]->solution_rec.buffer.density;
+      double base_viscosity = ( part.base_viscosity != 0.0 ) ? part.base_viscosity : dsets[0]->solution_rec.buffer.viscosity;
+      if ( part.needs_codiff() )
       {
-         base_density   /= base_comps.count();
-         base_viscosity /= base_comps.count();
+         codiff_needed = true;
       }
       // make sure the selected model is adjusted for the selected temperature
       // and buffer conditions:
@@ -515,25 +451,8 @@ void US_2dsaProcess::calculate_cosedimenting_component()
       sol_data.density = base_density;
       sol_data.viscosity = base_viscosity;
       sol_data.manual = false;   // the base buffer is given at 20 C: scale it to T
-      foreach(US_CosedComponent cosed_comp,  cosed_components) {
-         // get the excess concentrations
-         if ( cosed_comp.overlaying && upper_cosed.contains(cosed_comp.name)) {
-            cosed_comp = upper_cosed.value(cosed_comp.name);
-         } else if ( !cosed_comp.overlaying && lower_cosed.contains(cosed_comp.name)) {
-            cosed_comp = lower_cosed.value(cosed_comp.name);
-         } else {
-            DbgLv(1) << "nothing";
-            continue;
-         }
-         if ( cosed_comp.s_coeff == 0.0 && cosed_comp.d_coeff == 0.0 ) {
-            DbgLv(1) << "not cosedimenting";
-            continue;
-         }
-         if (cosed_comp.s_coeff == 0.0){
-            DbgLv(1) << "pure diffusive";
-            codiff_needed = true;
-            continue;
-         }
+      for ( US_CosedComponent cosed_comp : part.sed_comps )
+      {
          cosed_needed = true;
          cosed_model_tmp.components.clear();
          US_Model::SimulationComponent tmp = US_Model::SimulationComponent();
@@ -595,7 +514,10 @@ void US_2dsaProcess::calculate_cosedimenting_component()
                                                         simparms->band_volume,
                                                         dsets[0]->solution_rec.buffer.cosed_component,
                                                         simparms->cp_pathlen,simparms->cp_angle);
-            bfg->get_eigenvalues();
+            if ( bfg->needs_eigenvalues() )
+            {
+               bfg->get_eigenvalues();
+            }
             bfg->calculate_gradient(*simparms,&auc_data);
          }
          if (dbg_level > 1 && false){

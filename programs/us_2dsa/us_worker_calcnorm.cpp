@@ -48,14 +48,27 @@ std::shared_ptr<US_Math_BF::Band_Forming_Gradient> WorkerThreadCalcNorm::make_gr
 
    auto bfg = std::make_shared<US_Math_BF::Band_Forming_Gradient>(
       sp.meniscus, sp.bottom, sp.band_volume, comps, sp.cp_pathlen, sp.cp_angle );
+   if ( !bfg->needs_gradient() )
+   {
+      return nullptr;
+   }
    bool diffusing = false;
    for ( const US_CosedComponent& cc : bfg->upper_comps )
    {
       diffusing = diffusing || cc.d_coeff != 0.0;
    }
-   if ( diffusing )
+   for ( const US_CosedComponent& cc : bfg->lower_comps )
    {
-      bfg->get_eigenvalues();
+      diffusing = diffusing || cc.d_coeff != 0.0;
+   }
+   // Without eigenvalues (only an equal-concentration increment) the table is
+   //  cheap to build, even when nothing diffuses
+   if ( diffusing || !bfg->needs_eigenvalues() )
+   {
+      if ( bfg->needs_eigenvalues() )
+      {
+         bfg->get_eigenvalues();
+      }
       US_DataIO::RawData simdat;
       US_AstfemMath::initSimData( simdat, dset->run_data, 0.0 );
       bfg->calculate_gradient( sp, &simdat );

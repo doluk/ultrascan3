@@ -161,6 +161,14 @@ class US_GUI_EXTERN US_BufferGuiNew : public US_Widgets
       //!                         buffer (for editing and adding new buffers)
       US_BufferGuiNew( int*, int*, US_Buffer* );
       //US_Extinction *w;
+
+      //! \brief Write finalized cosedimenting coefficients back into the buffer's component list.
+      static void finalize_cosed_components( QList<US_CosedComponent>&               comps,
+                                             const QMap<QString, US_CosedComponent>& upper_cosed,
+                                             const QMap<QString, US_CosedComponent>& lower_cosed,
+                                             const QMap<QString, US_CosedComponent>& base,
+                                             double                                  base_dens,
+                                             double                                  base_visc );
       
             
    signals:
