@@ -51,7 +51,8 @@ Simulation Param. Functions:
   * - **Standard Centerpiece**
     - Check to specify a standard, non-band-forming centerpiece. 
   * - **Band-forming Centerpiece**
-    - Check to specify a band-forming centerpiece. 
+    - Check to specify a band-forming centerpiece. For buffers with co-diffusing or co-sedimenting gradients,
+      use the **ASTFVM** mesh type. See :ref:`cosedimenting-buffers`.
   * - **Band-loading volume (ml):**
     - Specify any band-loading volume in milliliters. 
   * - **Meniscus Position (cm):** 
@@ -71,7 +72,9 @@ Simulation Param. Functions:
   * - **Temperature (°C):** 
     - Specify the temperature in degrees centigrade to assign to scans. 
   * - **(mesh type):** 
-    - Select the mesh or method type to use in the simulation: ASTFEM, CLAVERIE, MOVING-HAT, USER, ASTFVM. 
+    - Select the mesh or method type to use in the simulation: ASTFEM, CLAVERIE, MOVING-HAT, USER, ASTFVM.
+      **ASTFVM** is used for buffers with co-diffusing or co-sedimenting gradients. See
+      :ref:`cosedimenting-buffers`.
   * - **(grid type):** 
     - Select the grid type to use in the simulation: MOVING, FIXED. 
   * - **Load Profile** 
@@ -83,4 +86,4 @@ Simulation Param. Functions:
   * - **Cancel** 
     - Exit this dialog without returning parameter values to the caller. 
   * - **Accept** 
-    - Exit this dialog and return parameter values to the caller. 
+    - Exit this dialog and return parameter values to the caller.

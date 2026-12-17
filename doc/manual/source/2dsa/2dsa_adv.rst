@@ -52,8 +52,12 @@ The advanced analysis choices presented in this dialog fall into three categorie
     - Check to specify a standard, non-band-forming standard 2-channel centerpiece
   * - **Band-forming Centerpiece**
     - Check to specify a band-forming centerpiece if running a band forming sedimentation velocity experiment.
+      If the buffer contains co-diffusing or co-sedimenting components, the **ASTFVM** mesh type must be selected.
+      See :ref:`cosedimenting-buffers`.
   * - **Band-loading volume (µL)**
-    - Specify the volume added to the reservoir in the band-forming centerpiece in microliters (µL). 
+    - Specify the volume added to the reservoir in the band-forming centerpiece in microliters (µL).
+      For buffers with co-diffusing or co-sedimenting components, this volume sets the thickness of the overlay,
+      and the **ASTFVM** mesh type must be selected. See :ref:`cosedimenting-buffers`.
   * - **Simulation Points:**
     - Specify the number of discretized radial positions used when numerically integrating the Lamm equation. For typical analyses, 200 simulation points provide sufficient resolution. Increasing this value improves the precision of the simulation but also increases computational time. 
   * - **(mesh type)**
@@ -73,4 +77,4 @@ The advanced analysis choices presented in this dialog fall into three categorie
   * - **Regularization**
     - Apply regularization to model.
   * - **Regularization Factor:**
-    - Level of regularization to apply. 
+    - Level of regularization to apply.
