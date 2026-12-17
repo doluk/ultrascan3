@@ -4,7 +4,10 @@
 
 #include "us3_gui_test_main.h"
 
+#include <QDialog>
+#include <QGridLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QSet>
 #include <QSharedPointer>
 #include <QStringList>
@@ -13,6 +16,7 @@
 
 #include "us_buffer.h"
 #include "us_buffer_gui.h"
+#include "us_constants.h"
 #include "us_cosed_dialog.h"
 #include "us_db2.h"
 #include "us_math_bf.h"
@@ -92,6 +96,43 @@ US_CosedComponent component( const QString& name, double conc, bool overlaying )
    cc.conc       = conc;
    cc.overlaying = overlaying;
    return cc;
+}
+
+// The line edit in the same grid row as the label containing the given text,
+// or nullptr if the dialog has no such label or the row has no line edit
+QLineEdit* lineEditForLabel( QDialog& dlg, const QString& requiredSubstr )
+{
+   auto* grid = qobject_cast<QGridLayout*>( dlg.layout() );
+   if ( grid == nullptr )
+   {
+      return nullptr;
+   }
+
+   int targetRow = -1;
+   int row       = 0;
+   int col       = 0;
+   int rowSpan   = 0;
+   int colSpan   = 0;
+   for ( int ii = 0; ii < grid->count(); ++ii )
+   {
+      const auto* label = qobject_cast<QLabel*>( grid->itemAt( ii )->widget() );
+      if ( label != nullptr && label->text().contains( requiredSubstr ) )
+      {
+         grid->getItemPosition( ii, &targetRow, &col, &rowSpan, &colSpan );
+         break;
+      }
+   }
+
+   for ( int ii = 0; ii < grid->count(); ++ii )
+   {
+      auto* edit = qobject_cast<QLineEdit*>( grid->itemAt( ii )->widget() );
+      grid->getItemPosition( ii, &row, &col, &rowSpan, &colSpan );
+      if ( edit != nullptr && row == targetRow )
+      {
+         return edit;
+      }
+   }
+   return nullptr;
 }
 
 class RecordingNotifier : public US_Notifier
@@ -245,6 +286,140 @@ class US_BufferGuiTest : public QObject
             QCOMPARE( comps.at( ii ).d_coeff, 0.0 );
             QCOMPARE( comps.at( ii ).dens_coeff[2], 0.0 );
          }
+      }
+
+      // Every value the cosedimenting dialogs ask for is labeled with its unit,
+      //  and accepting stores it in the units the component holds
+      void cosedDialogsLabelAllFieldUnitsAndRoundTripValues()
+      {
+         const auto hasLabel = []( const QDialog& dlg, const QString& substr )
+         {
+            for ( const QLabel* label : dlg.findChildren<QLabel*>() )
+            {
+               if ( label->text().contains( substr ) )
+               {
+                  return true;
+               }
+            }
+            return false;
+         };
+
+         // Base buffer: density and viscosity of the solution as a whole
+         QMap<QString, US_CosedComponent> base;
+         base["D2O"] = component( "D2O", 1.0, false );
+
+         double                 density   = 0.0;
+         double                 viscosity = 0.0;
+         US_BaseBufferRequester baseDialog( base, &density, &viscosity );
+         QVERIFY( hasLabel( baseDialog, "D2O (1000.000 mM)" ) );
+
+         QLineEdit* leDens = lineEditForLabel( baseDialog, "Density (20" + DEGC + ", g/cm<sup>3</sup>):" );
+         QLineEdit* leVisc = lineEditForLabel( baseDialog, "Viscosity (20" + DEGC + ", cP):" );
+         QVERIFY( leDens != nullptr );
+         QVERIFY( leVisc != nullptr );
+         leDens->setText( "1.105" );
+         leVisc->setText( "1.245" );
+
+         QVERIFY( QMetaObject::invokeMethod( &baseDialog, "accept", Qt::DirectConnection ) );
+         QCOMPARE( density, 1.105 );
+         QCOMPARE( viscosity, 1.245 );
+
+         // Cosedimenting component: transport values and concentration series
+         QList<US_CosedComponent> excess{ component( "H2O", 1.0, false ) };
+         US_CosedComponent        comp = component( "H2O", 1.0, true );
+         comp.s_coeff                  = 2.5e-13;
+         comp.d_coeff                  = 1.8e-5;
+         comp.vbar                     = 0.73;
+         US_CosedComponentRequester cosedDialog( base, excess, &comp );
+
+         QVERIFY( hasLabel( cosedDialog, "Density Coefficients (20" + DEGC + ", c in M, unscaled)" ) );
+         QVERIFY( hasLabel( cosedDialog, "Viscosity Coefficients (20" + DEGC + ", c in M, unscaled)" ) );
+
+         QLineEdit* leS    = lineEditForLabel( cosedDialog, "Sedimentation coefficient (20" + DEGC + ", S):" );
+         QLineEdit* leD    = lineEditForLabel( cosedDialog, "Diffusion Coefficient (20" + DEGC + ", cm<sup>2</sup>/s):" );
+         QLineEdit* leVbar = lineEditForLabel( cosedDialog, "Vbar (20" + DEGC + ", cm<sup>3</sup>/g):" );
+         QLineEdit* leD1   = lineEditForLabel( cosedDialog, "Density coeff. 1 for sqrt(c) (g/(cm<sup>3</sup>*M<sup>1/2</sup>)):" );
+         QLineEdit* leD2   = lineEditForLabel( cosedDialog, "Density coeff. 2 for c (g/(cm<sup>3</sup>*M)):" );
+         QLineEdit* leD3 =
+            lineEditForLabel( cosedDialog, "Density coeff. 3 for c<sup>2</sup> (g/(cm<sup>3</sup>*M<sup>2</sup>)):" );
+         QLineEdit* leD4 =
+            lineEditForLabel( cosedDialog, "Density coeff. 4 for c<sup>3</sup> (g/(cm<sup>3</sup>*M<sup>3</sup>)):" );
+         QLineEdit* leD5 =
+            lineEditForLabel( cosedDialog, "Density coeff. 5 for c<sup>4</sup> (g/(cm<sup>3</sup>*M<sup>4</sup>)):" );
+         QLineEdit* leV1 = lineEditForLabel( cosedDialog, "Viscosity coeff. 1 for sqrt(c) (cP/M<sup>1/2</sup>):" );
+         QLineEdit* leV2 = lineEditForLabel( cosedDialog, "Viscosity coeff. 2 for c (cP/M):" );
+         QLineEdit* leV3 = lineEditForLabel( cosedDialog, "Viscosity coeff. 3 for c<sup>2</sup> (cP/M<sup>2</sup>):" );
+         QLineEdit* leV4 = lineEditForLabel( cosedDialog, "Viscosity coeff. 4 for c<sup>3</sup> (cP/M<sup>3</sup>):" );
+         QLineEdit* leV5 = lineEditForLabel( cosedDialog, "Viscosity coeff. 5 for c<sup>4</sup> (cP/M<sup>4</sup>):" );
+         QVERIFY( leS != nullptr );
+         QVERIFY( leD != nullptr );
+         QVERIFY( leVbar != nullptr );
+         QVERIFY( leD1 != nullptr );
+         QVERIFY( leD2 != nullptr );
+         QVERIFY( leD3 != nullptr );
+         QVERIFY( leD4 != nullptr );
+         QVERIFY( leD5 != nullptr );
+         QVERIFY( leV1 != nullptr );
+         QVERIFY( leV2 != nullptr );
+         QVERIFY( leV3 != nullptr );
+         QVERIFY( leV4 != nullptr );
+         QVERIFY( leV5 != nullptr );
+
+         // The known values are shown in the labeled units
+         QCOMPARE( leS->text().toDouble(), 2.5 );
+         QCOMPARE( leD->text().toDouble(), 1.8e-5 );
+         QCOMPARE( leVbar->text().toDouble(), 0.73 );
+
+         leS->setText( "3.2" );
+         leD->setText( "4.5e-6" );
+         leVbar->setText( "0.61" );
+         leD1->setText( "0.011" );
+         leD2->setText( "0.012" );
+         leD3->setText( "0.013" );
+         leD4->setText( "0.014" );
+         leD5->setText( "0.015" );
+         leV1->setText( "0.021" );
+         leV2->setText( "0.022" );
+         leV3->setText( "0.023" );
+         leV4->setText( "0.024" );
+         leV5->setText( "0.025" );
+
+         QVERIFY( QMetaObject::invokeMethod( &cosedDialog, "accept", Qt::DirectConnection ) );
+         // Compared in S: QCOMPARE takes any two values below 1e-12 as equal
+         QCOMPARE( comp.s_coeff * 1.0e13, 3.2 );
+         QCOMPARE( comp.d_coeff, 4.5e-6 );
+         QCOMPARE( comp.vbar, 0.61 );
+         QCOMPARE( comp.dens_coeff[1], 0.011 );
+         QCOMPARE( comp.dens_coeff[2], 0.012 );
+         QCOMPARE( comp.dens_coeff[3], 0.013 );
+         QCOMPARE( comp.dens_coeff[4], 0.014 );
+         QCOMPARE( comp.dens_coeff[5], 0.015 );
+         QCOMPARE( comp.visc_coeff[1], 0.021 );
+         QCOMPARE( comp.visc_coeff[2], 0.022 );
+         QCOMPARE( comp.visc_coeff[3], 0.023 );
+         QCOMPARE( comp.visc_coeff[4], 0.024 );
+         QCOMPARE( comp.visc_coeff[5], 0.025 );
+
+         // Lower-layer component: transport values only
+         QList<US_CosedComponent>        lowerExcess{ component( "D2O", 1.0, false ) };
+         US_CosedComponent               lowerComp = component( "Sucrose", 0.5, false );
+         US_LowerCosedComponentRequester lowerDialog( lowerExcess, &lowerComp );
+         QVERIFY( hasLabel( lowerDialog, "D2O (1000.000 mM)" ) );
+
+         QLineEdit* leLowerS    = lineEditForLabel( lowerDialog, "Sedimentation coefficient (20" + DEGC + ", S):" );
+         QLineEdit* leLowerD    = lineEditForLabel( lowerDialog, "Diffusion Coefficient (20" + DEGC + ", cm<sup>2</sup>/s):" );
+         QLineEdit* leLowerVbar = lineEditForLabel( lowerDialog, "Vbar (20" + DEGC + ", cm<sup>3</sup>/g):" );
+         QVERIFY( leLowerS != nullptr );
+         QVERIFY( leLowerD != nullptr );
+         QVERIFY( leLowerVbar != nullptr );
+         leLowerS->setText( "1.5" );
+         leLowerD->setText( "5.2e-6" );
+         leLowerVbar->setText( "0.615" );
+
+         QVERIFY( QMetaObject::invokeMethod( &lowerDialog, "accept", Qt::DirectConnection ) );
+         QCOMPARE( lowerComp.s_coeff * 1.0e13, 1.5 );
+         QCOMPARE( lowerComp.d_coeff, 5.2e-6 );
+         QCOMPARE( lowerComp.vbar, 0.615 );
       }
 };
 

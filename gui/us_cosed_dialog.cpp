@@ -143,8 +143,8 @@ US_CosedComponentRequester::US_CosedComponentRequester(QMap<QString, US_CosedCom
    lb_sedimentation = us_label(tr("Sedimentation coefficient (20") + DEGC + tr(", S):"));
    lb_vbar = us_label(tr("Vbar (20") + DEGC + tr(", cm<sup>3</sup>/g):"));
    lb_diffusion = us_label(tr("Diffusion Coefficient (20") + DEGC + tr(", cm<sup>2</sup>/s):"));
-   lb_visc = us_banner("Viscosity Coefficients");
-   lb_dens = us_banner("Density Coefficients");
+   lb_visc          = us_banner( tr( "Viscosity Coefficients (20" ) + DEGC + tr( ", c in M, unscaled)" ) );
+   lb_dens          = us_banner( tr( "Density Coefficients (20" ) + DEGC + tr( ", c in M, unscaled)" ) );
    if (!std::isnan(comp->s_coeff)&&comp->s_coeff != 0.0){
       le_sedimentation = us_lineedit(QString::number(comp->s_coeff*1E13, 'f', 6));
    }
@@ -168,16 +168,16 @@ US_CosedComponentRequester::US_CosedComponentRequester(QMap<QString, US_CosedCom
    le_viscosity4 = us_lineedit("");
    le_viscosity5 = us_lineedit("");
 
-   lb_density1 = us_label(tr("Density coefficient 1"));
-   lb_density2 = us_label(tr("Density coefficient 2"));
-   lb_density3 = us_label(tr("Density coefficient 3"));
-   lb_density4 = us_label(tr("Density coefficient 4"));
-   lb_density5 = us_label(tr("Density coefficient 5"));
-   lb_viscosity1 = us_label(tr("Viscosity coefficient 1"));
-   lb_viscosity2 = us_label(tr("Viscosity coefficient 2"));
-   lb_viscosity3 = us_label(tr("Viscosity coefficient 3"));
-   lb_viscosity4 = us_label(tr("Viscosity coefficient 4"));
-   lb_viscosity5 = us_label(tr("Viscosity coefficient 5"));
+   lb_density1   = us_label( tr( "Density coeff. 1 for sqrt(c) (g/(cm<sup>3</sup>*M<sup>1/2</sup>)):" ) );
+   lb_density2   = us_label( tr( "Density coeff. 2 for c (g/(cm<sup>3</sup>*M)):" ) );
+   lb_density3   = us_label( tr( "Density coeff. 3 for c<sup>2</sup> (g/(cm<sup>3</sup>*M<sup>2</sup>)):" ) );
+   lb_density4   = us_label( tr( "Density coeff. 4 for c<sup>3</sup> (g/(cm<sup>3</sup>*M<sup>3</sup>)):" ) );
+   lb_density5   = us_label( tr( "Density coeff. 5 for c<sup>4</sup> (g/(cm<sup>3</sup>*M<sup>4</sup>)):" ) );
+   lb_viscosity1 = us_label( tr( "Viscosity coeff. 1 for sqrt(c) (cP/M<sup>1/2</sup>):" ) );
+   lb_viscosity2 = us_label( tr( "Viscosity coeff. 2 for c (cP/M):" ) );
+   lb_viscosity3 = us_label( tr( "Viscosity coeff. 3 for c<sup>2</sup> (cP/M<sup>2</sup>):" ) );
+   lb_viscosity4 = us_label( tr( "Viscosity coeff. 4 for c<sup>3</sup> (cP/M<sup>3</sup>):" ) );
+   lb_viscosity5 = us_label( tr( "Viscosity coeff. 5 for c<sup>4</sup> (cP/M<sup>4</sup>):" ) );
 
    int row = 0;
    main->addWidget(lb_description, row++, 0, 1, 4);

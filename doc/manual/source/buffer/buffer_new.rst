@@ -164,8 +164,12 @@ viscosity, of the base buffer at 20 °C::
 
    k1*sqrt(c) + k2*c + k3*c^2 + k4*c^3 + k5*c^4
 
-Here ``k1`` to ``k5`` are density (or viscosity) coefficients 1 to 5, all specified at 20 °C. The resulting
-density and viscosity are converted to the run temperature with the corresponding ratios for water. The
+Here ``k1`` to ``k5`` are density (or viscosity) coefficients 1 to 5, all specified at 20 °C. Enter them
+**unscaled**, with *c* in mol/L: the units are ``g/(cm³·M^p)`` for density and ``cP/M^p`` for viscosity, where
+``p`` = 1/2, 1, 2, 3, 4 is the power of *c* that the coefficient multiplies. This differs from standard buffer
+components, whose coefficients carry powers-of-ten scaling factors.
+
+The resulting density and viscosity are converted to the run temperature with the corresponding ratios for water. The
 diffusion coefficients of co-diffusing components are scaled with ``T / eta_w(T)`` relative to 20 °C, where
 ``eta_w`` is the viscosity of water, following the temperature history of the run.
 
