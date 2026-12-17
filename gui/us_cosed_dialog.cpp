@@ -8,6 +8,39 @@
 
 #include <qwt_legend.h>
 
+namespace
+{
+void chainTabOrder( const QList<QWidget*>& widgets )
+{
+   QList<QWidget*> valid;
+   valid.reserve( widgets.size() );
+   for ( QWidget* widget : widgets )
+   {
+      if ( widget != nullptr )
+      {
+         valid << widget;
+      }
+   }
+   if ( valid.size() < 2 )
+   {
+      return;
+   }
+   if ( valid.size() >= 3 )
+   {
+      // Ensure valid[0] is not followed by valid.last() across the root wrap,
+      // then insert valid.last()..valid[1] immediately after valid[0] so the
+      // entire chain sits on valid[0]'s side of the root focus ring.
+      QWidget::setTabOrder( valid.first(), valid.at( 1 ) );
+      for ( int ii = valid.size() - 1; ii >= 1; --ii )
+      {
+         QWidget::setTabOrder( valid.first(), valid.at( ii ) );
+      }
+      return;
+   }
+   QWidget::setTabOrder( valid.first(), valid.at( 1 ) );
+}
+} // namespace
+
 US_BaseBufferRequester::US_BaseBufferRequester(QMap<QString, US_CosedComponent> &base_comps_, double* dens, double* visc)
         : US_WidgetsDialog(nullptr, Qt::WindowFlags()), density(dens), viscosity(visc), base_comps(base_comps_) {
    if (base_comps.count() == 0) {
@@ -59,6 +92,7 @@ US_BaseBufferRequester::US_BaseBufferRequester(QMap<QString, US_CosedComponent> 
    main->addWidget(pb_cancel, row, 0, 1,2);
    main->addWidget(pb_accept, row, 2, 1, 2);
    pb_accept->setEnabled(false);
+   chainTabOrder( { le_density, le_viscosity, pb_cancel, pb_accept } );
    connect(pb_cancel, &QAbstractButton::clicked, this, &US_BaseBufferRequester::cancelled);
    connect(pb_accept, &QAbstractButton::clicked, this, &US_BaseBufferRequester::accept);
    connect(le_density, &QLineEdit::editingFinished, this, &US_BaseBufferRequester::edit);
@@ -216,6 +250,21 @@ US_CosedComponentRequester::US_CosedComponentRequester(QMap<QString, US_CosedCom
    main->addWidget(pb_cancel, row, 0, 1, 2);
    main->addWidget(pb_accept, row, 2, 1, 2);
    pb_accept->setEnabled(false);
+   chainTabOrder( { le_sedimentation,
+                    le_diffusion,
+                    le_vbar,
+                    le_density1,
+                    le_density2,
+                    le_density3,
+                    le_density4,
+                    le_density5,
+                    le_viscosity1,
+                    le_viscosity2,
+                    le_viscosity3,
+                    le_viscosity4,
+                    le_viscosity5,
+                    pb_cancel,
+                    pb_accept } );
    connect(pb_cancel, &QAbstractButton::clicked, this, &US_CosedComponentRequester::cancelled);
    connect(pb_accept, &QAbstractButton::clicked, this, &US_CosedComponentRequester::accept);
    connect(le_sedimentation, &QLineEdit::editingFinished, this, &US_CosedComponentRequester::edit);
@@ -329,6 +378,7 @@ US_LowerCosedComponentRequester::US_LowerCosedComponentRequester(QList<US_CosedC
    main->addWidget(pb_cancel, row, 0, 1, 2);
    main->addWidget(pb_accept, row, 2, 1, 2);
    pb_accept->setEnabled(true);
+   chainTabOrder( { le_sedimentation, le_diffusion, le_vbar, pb_cancel, pb_accept } );
    connect(pb_cancel, &QAbstractButton::clicked, this, &US_LowerCosedComponentRequester::cancelled);
    connect(pb_accept, &QAbstractButton::clicked, this, &US_LowerCosedComponentRequester::accept);
    connect(le_sedimentation, &QLineEdit::editingFinished, this, &US_LowerCosedComponentRequester::edit);

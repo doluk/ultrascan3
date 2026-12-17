@@ -41,6 +41,59 @@ void showBufferSaveError( QWidget* parent, int result, const QString& error )
          parent, QObject::tr( "DB Buffer Write Error" ), message + QObject::tr( "(Return Code = %1) " ).arg( result ) + error );
    }
 }
+
+void chainTabOrder( const QList<QWidget*>& widgets )
+{
+   QList<QWidget*> valid;
+   valid.reserve( widgets.size() );
+   for ( QWidget* widget : widgets )
+   {
+      if ( widget != nullptr )
+      {
+         valid << widget;
+      }
+   }
+   if ( valid.size() < 2 )
+   {
+      return;
+   }
+   if ( valid.size() >= 3 )
+   {
+      // Ensure valid[0] is not followed by valid.last() across the root wrap,
+      // then insert valid.last()..valid[1] immediately after valid[0] so the
+      // entire chain sits on valid[0]'s side of the root focus ring.
+      QWidget::setTabOrder( valid.first(), valid.at( 1 ) );
+      for ( int ii = valid.size() - 1; ii >= 1; --ii )
+      {
+         QWidget::setTabOrder( valid.first(), valid.at( ii ) );
+      }
+      return;
+   }
+   QWidget::setTabOrder( valid.first(), valid.at( 1 ) );
+}
+
+void collectLayoutWidgets( QLayout* layout, QList<QWidget*>& out )
+{
+   if ( layout == nullptr )
+   {
+      return;
+   }
+   for ( int ii = 0; ii < layout->count(); ++ii )
+   {
+      QLayoutItem* item = layout->itemAt( ii );
+      if ( QWidget* w = item->widget() )
+      {
+         if ( ( w->focusPolicy() & Qt::TabFocus ) != 0 )
+         {
+            out << w;
+         }
+      }
+      else if ( QLayout* child = item->layout() )
+      {
+         collectLayoutWidgets( child, out );
+      }
+   }
+}
 }
 
 //! Tab for selection of a buffer
@@ -163,6 +216,23 @@ US_BufferGuiSelect::US_BufferGuiSelect( int *invID, int *select_db_disk,
    main->addWidget( le_viscosity,    row,   2, 1, 1 );
    main->addWidget( lb_compressib,   row,   3, 1, 1);
    main->addWidget( le_compressib,   row,   4, 1, 1);
+
+   chainTabOrder( { le_search,
+                    lw_buffer_list,
+                    pb_cancel,
+                    pb_accept,
+                    pb_spectrum,
+                    pb_delete,
+                    pb_info,
+                    pb_help,
+                    lw_buffer_comps,
+                    lw_cosed_comps,
+                    sl_temp,
+                    pb_temp20C,
+                    le_density,
+                    le_ph,
+                    le_viscosity,
+                    le_compressib } );
 
    connect( le_search,      &QLineEdit::textChanged,
             this,           &US_BufferGuiSelect::search );
@@ -1285,6 +1355,23 @@ US_BufferGuiNew::US_BufferGuiNew( int *invID, int *select_db_disk,
    main->addWidget( lw_bufcomps,     row,   4, 5, 4 );
    row    += 5;
 
+   chainTabOrder( { le_descrip,
+                    ck_cosed,
+                    pb_cancel,
+                    pb_accept,
+                    ck_manual,
+                    pb_spectrum,
+                    pb_help,
+                    sl_temp,
+                    pb_temp20C,
+                    le_density,
+                    le_ph,
+                    le_viscos,
+                    le_compress,
+                    le_concen,
+                    lw_allcomps,
+                    lw_bufcomps } );
+
 
    QStringList keys = component_list.keys();
    std::sort( keys.begin(), keys.end() );
@@ -1458,6 +1545,27 @@ void US_BufferGuiNew::cosed_flag(bool cosed_flag) {
       main->addWidget(lw_lower_cosedcomps, row, 0, 3, 8);
       row += 3;
 
+      // Unused normal-mode inputs created above must stay out of the layout and Tab ring
+      lb_density->hide();
+      lb_viscos->hide();
+      le_density->hide();
+      le_viscos->hide();
+      le_ph->hide();
+      le_compress->hide();
+
+      chainTabOrder( { le_descrip,
+                       pb_cancel,
+                       pb_accept,
+                       pb_help,
+                       pb_spectrum,
+                       ck_cosed,
+                       le_cosed_name,
+                       le_concen,
+                       pb_new_upper,
+                       lw_upper_cosedcomps,
+                       pb_new_lower,
+                       lw_lower_cosedcomps } );
+
 
       connect(le_descrip, &QLineEdit::editingFinished, this, &US_BufferGuiNew::new_description);
       connect(pb_new_lower, &QAbstractButton::clicked, this, &US_BufferGuiNew::add_lower_cosed_component);
@@ -1574,6 +1682,27 @@ void US_BufferGuiNew::cosed_flag(bool cosed_flag) {
       main->addWidget( lw_allcomps,     row,   0, 5, 4 );
       main->addWidget( lw_bufcomps,     row,   4, 5, 4 );
       row    += 5;
+
+      lb_bselect_name->hide();
+      le_cosed_name->hide();
+      pb_new_bcomp->hide();
+
+      chainTabOrder( { le_descrip,
+                       ck_cosed,
+                       pb_cancel,
+                       pb_accept,
+                       ck_manual,
+                       pb_spectrum,
+                       pb_help,
+                       sl_temp,
+                       pb_temp20C,
+                       le_density,
+                       le_ph,
+                       le_viscos,
+                       le_compress,
+                       le_concen,
+                       lw_allcomps,
+                       lw_bufcomps } );
 
 
    connect( pb_help,     &QAbstractButton::clicked,
@@ -2827,7 +2956,9 @@ US_BufferGuiEdit::US_BufferGuiEdit( int *invID, int *select_db_disk,
    QLabel *empty = us_banner ("");
    main->addWidget( empty,           row,   0, 6, 8 );
 
-   
+   chainTabOrder( { le_descrip, pb_cancel, pb_accept, le_ph, pb_spectrum, pb_help } );
+
+
    connect( le_descrip,   &QLineEdit::editingFinished,
 	     this,        &US_BufferGuiEdit::description );
    connect( le_ph,       &QLineEdit::editingFinished,
@@ -3034,6 +3165,11 @@ US_BufferGuiSettings::US_BufferGuiSettings( int *invID, int *select_db_disk )
    main->addWidget( pb_synchdb,      row,   0, 1, 2 );
    main->addWidget( le_syncstat,     row++, 2, 1, 2 );
    main->addWidget( empty,           row,   0, 6, 4 );
+
+   QList<QWidget*> settingsOrder{ pb_investigator, le_investigator };
+   collectLayoutWidgets( disk_controls, settingsOrder );
+   settingsOrder << pb_help << pb_synchdb << le_syncstat;
+   chainTabOrder( settingsOrder );
 
    connect( disk_controls,   &US_Disk_DB_Controls::changed,
             this,            &US_BufferGuiSettings::source_changed );
@@ -3380,6 +3516,25 @@ US_BufferComponentRequerster::US_BufferComponentRequerster(
    main->addWidget(pb_cancel, row, 0, 1, 2);
    main->addWidget(pb_accept, row, 2, 1, 2);
    pb_accept->setEnabled(false);
+   chainTabOrder( { le_name,
+                    le_lrange,
+                    le_urange,
+                    le_unit,
+                    le_density0,
+                    le_density1,
+                    le_density2,
+                    le_density3,
+                    le_density4,
+                    le_density5,
+                    le_viscosity0,
+                    le_viscosity1,
+                    le_viscosity2,
+                    le_viscosity3,
+                    le_viscosity4,
+                    le_viscosity5,
+                    ck_gf,
+                    pb_cancel,
+                    pb_accept } );
    connect(pb_cancel, &QAbstractButton::clicked, this, &US_BufferComponentRequerster::cancelled);
    connect(pb_accept, &QAbstractButton::clicked, this, &US_BufferComponentRequerster::accept);
    connect(le_name, &QLineEdit::editingFinished, this, &US_BufferComponentRequerster::edit);

@@ -4,12 +4,17 @@
 
 #include "us3_gui_test_main.h"
 
+#include <QCheckBox>
 #include <QDialog>
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QSet>
 #include <QSharedPointer>
+#include <QSlider>
 #include <QStringList>
 #include <memory>
 #include <utility>
@@ -133,6 +138,105 @@ QLineEdit* lineEditForLabel( QDialog& dlg, const QString& requiredSubstr )
       }
    }
    return nullptr;
+}
+
+QList<QWidget*> tabOrderWidgets( QWidget& root )
+{
+   QList<QWidget*> widgets;
+   QSet<QWidget*>  seen;
+   QWidget*        cur = &root;
+   while ( cur != nullptr )
+   {
+      if ( seen.contains( cur ) )
+      {
+         break;
+      }
+      seen.insert( cur );
+      if ( cur != &root && cur->isVisibleTo( &root ) && ( cur->focusPolicy() & Qt::TabFocus ) != 0 )
+      {
+         widgets << cur;
+      }
+      cur = cur->nextInFocusChain();
+   }
+   return widgets;
+}
+
+QString describeWidget( const QWidget* widget )
+{
+   if ( widget == nullptr )
+   {
+      return "<null>";
+   }
+   if ( !widget->accessibleName().isEmpty() )
+   {
+      return widget->accessibleName();
+   }
+   if ( const auto* button = qobject_cast<const QAbstractButton*>( widget ) )
+   {
+      if ( !button->text().isEmpty() )
+      {
+         return button->text();
+      }
+   }
+   return QString::fromLatin1( widget->metaObject()->className() );
+}
+
+QStringList describeWidgets( const QList<QWidget*>& widgets )
+{
+   QStringList names;
+   names.reserve( widgets.size() );
+   for ( const QWidget* widget : widgets )
+   {
+      names << describeWidget( widget );
+   }
+   return names;
+}
+
+template <typename ButtonT> ButtonT* visibleButtonWithText( QWidget& root, const QString& text )
+{
+   for ( ButtonT* button : root.findChildren<ButtonT*>() )
+   {
+      if ( button->isVisibleTo( &root ) && button->text() == text )
+      {
+         return button;
+      }
+   }
+   return nullptr;
+}
+
+template <typename WidgetT> WidgetT* visibleChild( QWidget& root )
+{
+   for ( WidgetT* child : root.findChildren<WidgetT*>() )
+   {
+      if ( child->isVisibleTo( &root ) )
+      {
+         return child;
+      }
+   }
+   return nullptr;
+}
+
+template <typename WidgetT> WidgetT* visibleChildByAccessibleName( QWidget& root, const QString& name )
+{
+   for ( WidgetT* child : root.findChildren<WidgetT*>() )
+   {
+      if ( child->isVisibleTo( &root ) && child->accessibleName() == name )
+      {
+         return child;
+      }
+   }
+   return nullptr;
+}
+
+template <typename WidgetT> WidgetT* visibleGridWidgetAt( QWidget& root, int row, int col )
+{
+   auto* grid = qobject_cast<QGridLayout*>( root.layout() );
+   if ( grid == nullptr )
+   {
+      return nullptr;
+   }
+   QLayoutItem* item = grid->itemAtPosition( row, col );
+   return item != nullptr ? qobject_cast<WidgetT*>( item->widget() ) : nullptr;
 }
 
 class RecordingNotifier : public US_Notifier
@@ -420,6 +524,187 @@ class US_BufferGuiTest : public QObject
          QCOMPARE( lowerComp.s_coeff * 1.0e13, 1.5 );
          QCOMPARE( lowerComp.d_coeff, 5.2e-6 );
          QCOMPARE( lowerComp.vbar, 0.615 );
+      }
+
+      void cosedDialogsFollowVisualTabOrder()
+      {
+         const auto assertTabOrder = []( QWidget& dlg, const QList<QWidget*>& expected )
+         {
+            const QList<QWidget*> actual = tabOrderWidgets( dlg );
+            for ( QWidget* w : expected )
+            {
+               QVERIFY( w != nullptr );
+            }
+            const QString msg = QString( "actual=[%1] expected=[%2]" )
+                                   .arg( describeWidgets( actual ).join( ", " ), describeWidgets( expected ).join( ", " ) );
+            QVERIFY2( actual == expected, qPrintable( msg ) );
+         };
+
+         QMap<QString, US_CosedComponent> base;
+         base["D2O"]                 = component( "D2O", 1.0, false );
+         double                 dens = 0.0;
+         double                 visc = 0.0;
+         US_BaseBufferRequester baseDialog( base, &dens, &visc );
+         assertTabOrder( baseDialog,
+                         { lineEditForLabel( baseDialog, "Density (20" + DEGC + ", g/cm<sup>3</sup>):" ),
+                           lineEditForLabel( baseDialog, "Viscosity (20" + DEGC + ", cP):" ),
+                           visibleButtonWithText<QPushButton>( baseDialog, "Cancel" ),
+                           visibleButtonWithText<QPushButton>( baseDialog, "Accept" ) } );
+
+         QList<US_CosedComponent>   excess{ component( "H2O", 1.0, false ) };
+         US_CosedComponent          comp = component( "H2O", 1.0, true );
+         US_CosedComponentRequester cosedDialog( base, excess, &comp );
+         assertTabOrder(
+            cosedDialog,
+            { lineEditForLabel( cosedDialog, "Sedimentation coefficient (20" + DEGC + ", S):" ),
+              lineEditForLabel( cosedDialog, "Diffusion Coefficient (20" + DEGC + ", cm<sup>2</sup>/s):" ),
+              lineEditForLabel( cosedDialog, "Vbar (20" + DEGC + ", cm<sup>3</sup>/g):" ),
+              lineEditForLabel( cosedDialog, "Density coeff. 1 for sqrt(c) (g/(cm<sup>3</sup>*M<sup>1/2</sup>)):" ),
+              lineEditForLabel( cosedDialog, "Density coeff. 2 for c (g/(cm<sup>3</sup>*M)):" ),
+              lineEditForLabel( cosedDialog, "Density coeff. 3 for c<sup>2</sup> (g/(cm<sup>3</sup>*M<sup>2</sup>)):" ),
+              lineEditForLabel( cosedDialog, "Density coeff. 4 for c<sup>3</sup> (g/(cm<sup>3</sup>*M<sup>3</sup>)):" ),
+              lineEditForLabel( cosedDialog, "Density coeff. 5 for c<sup>4</sup> (g/(cm<sup>3</sup>*M<sup>4</sup>)):" ),
+              lineEditForLabel( cosedDialog, "Viscosity coeff. 1 for sqrt(c) (cP/M<sup>1/2</sup>):" ),
+              lineEditForLabel( cosedDialog, "Viscosity coeff. 2 for c (cP/M):" ),
+              lineEditForLabel( cosedDialog, "Viscosity coeff. 3 for c<sup>2</sup> (cP/M<sup>2</sup>):" ),
+              lineEditForLabel( cosedDialog, "Viscosity coeff. 4 for c<sup>3</sup> (cP/M<sup>3</sup>):" ),
+              lineEditForLabel( cosedDialog, "Viscosity coeff. 5 for c<sup>4</sup> (cP/M<sup>4</sup>):" ),
+              visibleButtonWithText<QPushButton>( cosedDialog, "Cancel" ),
+              visibleButtonWithText<QPushButton>( cosedDialog, "Accept" ) } );
+
+         US_CosedComponent               lowerComp = component( "Sucrose", 0.5, false );
+         US_LowerCosedComponentRequester lowerDialog( excess, &lowerComp );
+         assertTabOrder( lowerDialog,
+                         { lineEditForLabel( lowerDialog, "Sedimentation coefficient (20" + DEGC + ", S):" ),
+                           lineEditForLabel( lowerDialog, "Diffusion Coefficient (20" + DEGC + ", cm<sup>2</sup>/s):" ),
+                           lineEditForLabel( lowerDialog, "Vbar (20" + DEGC + ", cm<sup>3</sup>/g):" ),
+                           visibleButtonWithText<QPushButton>( lowerDialog, "Cancel" ),
+                           visibleButtonWithText<QPushButton>( lowerDialog, "Finish" ) } );
+      }
+
+      void bufferGuiPanelsFollowVisualTabOrder()
+      {
+         const auto assertTabOrder = []( QWidget& panel, const QList<QWidget*>& expected )
+         {
+            const QList<QWidget*> actual = tabOrderWidgets( panel );
+            for ( QWidget* w : expected )
+            {
+               QVERIFY( w != nullptr );
+            }
+            const QString msg = QString( "actual=[%1] expected=[%2]" )
+                                   .arg( describeWidgets( actual ).join( ", " ), describeWidgets( expected ).join( ", " ) );
+            QVERIFY2( actual == expected, qPrintable( msg ) );
+         };
+
+         int                inv     = 1;
+         int                from_db = 0;
+         US_Buffer          buffer;
+         US_BufferGuiSelect selectPanel( &inv, &from_db, &buffer );
+         assertTabOrder( selectPanel,
+                         { visibleChildByAccessibleName<QLineEdit>( selectPanel, "Search" ),
+                           visibleChildByAccessibleName<QListWidget>( selectPanel, "Buffers" ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "Cancel" ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "Accept" ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "View Spectrum" ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "Delete Buffer" ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "Buffer Details" ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "Help" ),
+                           visibleChildByAccessibleName<QListWidget>( selectPanel, "Buffer Components" ),
+                           visibleChildByAccessibleName<QListWidget>( selectPanel, "Cosedimenting Components" ),
+                           visibleChild<QSlider>( selectPanel ),
+                           visibleButtonWithText<QPushButton>( selectPanel, "Reset Temperature" ),
+                           visibleChildByAccessibleName<QLineEdit>( selectPanel, "Density" ),
+                           visibleChildByAccessibleName<QLineEdit>( selectPanel, "pH" ),
+                           visibleChildByAccessibleName<QLineEdit>( selectPanel, "Viscosity" ),
+                           visibleChildByAccessibleName<QLineEdit>( selectPanel, "Compressibility" ) } );
+
+         const auto normalNewOrder = []( US_BufferGuiNew& panel ) -> QList<QWidget*>
+         {
+            return { visibleGridWidgetAt<QLineEdit>( panel, 1, 1 ),
+                     visibleButtonWithText<QCheckBox>( panel, "Switch to cosedimenting buffer dialog" ),
+                     visibleButtonWithText<QPushButton>( panel, "Cancel" ),
+                     visibleButtonWithText<QPushButton>( panel, "Accept" ),
+                     visibleButtonWithText<QCheckBox>( panel, "Manual unadjusted Density and Viscosity" ),
+                     visibleButtonWithText<QPushButton>( panel, "Enter Spectrum" ),
+                     visibleButtonWithText<QPushButton>( panel, "Help" ),
+                     visibleChild<QSlider>( panel ),
+                     visibleButtonWithText<QPushButton>( panel, "Reset Temperature" ),
+                     visibleGridWidgetAt<QLineEdit>( panel, 6, 2 ),
+                     visibleGridWidgetAt<QLineEdit>( panel, 6, 6 ),
+                     visibleGridWidgetAt<QLineEdit>( panel, 7, 2 ),
+                     visibleGridWidgetAt<QLineEdit>( panel, 7, 6 ),
+                     visibleGridWidgetAt<QLineEdit>( panel, 8, 4 ),
+                     visibleGridWidgetAt<QListWidget>( panel, 11, 0 ),
+                     visibleGridWidgetAt<QListWidget>( panel, 11, 4 ) };
+         };
+
+         US_BufferGuiNew newPanel( &inv, &from_db, &buffer );
+         assertTabOrder( newPanel, normalNewOrder( newPanel ) );
+
+         QCheckBox* ckToCosed = visibleButtonWithText<QCheckBox>( newPanel, "Switch to cosedimenting buffer dialog" );
+         QVERIFY( ckToCosed != nullptr );
+         ckToCosed->setChecked( true );
+         assertTabOrder( newPanel,
+                         { visibleGridWidgetAt<QLineEdit>( newPanel, 1, 1 ),
+                           visibleButtonWithText<QPushButton>( newPanel, "Cancel" ),
+                           visibleButtonWithText<QPushButton>( newPanel, "Accept" ),
+                           visibleButtonWithText<QPushButton>( newPanel, "Help" ),
+                           visibleButtonWithText<QPushButton>( newPanel, "Enter Spectrum" ),
+                           visibleButtonWithText<QCheckBox>( newPanel, "Switch to normal buffer dialog" ),
+                           visibleGridWidgetAt<QLineEdit>( newPanel, 6, 4 ),
+                           visibleGridWidgetAt<QLineEdit>( newPanel, 8, 4 ),
+                           visibleGridWidgetAt<QPushButton>( newPanel, 10, 6 ),
+                           visibleGridWidgetAt<QListWidget>( newPanel, 11, 0 ),
+                           visibleGridWidgetAt<QPushButton>( newPanel, 15, 6 ),
+                           visibleGridWidgetAt<QListWidget>( newPanel, 16, 0 ) } );
+
+         QCheckBox* ckToNormal = visibleButtonWithText<QCheckBox>( newPanel, "Switch to normal buffer dialog" );
+         QVERIFY( ckToNormal != nullptr );
+         ckToNormal->setChecked( false );
+         assertTabOrder( newPanel, normalNewOrder( newPanel ) );
+
+         US_BufferGuiEdit editPanel( &inv, &from_db, &buffer );
+         assertTabOrder( editPanel,
+                         { visibleGridWidgetAt<QLineEdit>( editPanel, 1, 1 ),
+                           visibleButtonWithText<QPushButton>( editPanel, "Cancel" ),
+                           visibleButtonWithText<QPushButton>( editPanel, "Accept" ),
+                           visibleGridWidgetAt<QLineEdit>( editPanel, 3, 1 ),
+                           visibleButtonWithText<QPushButton>( editPanel, "Manage Spectrum" ),
+                           visibleButtonWithText<QPushButton>( editPanel, "Help" ) } );
+
+         US_BufferGuiSettings settingsPanel( &inv, &from_db );
+         assertTabOrder( settingsPanel,
+                         { visibleButtonWithText<QPushButton>( settingsPanel, "Select Investigator" ),
+                           visibleChildByAccessibleName<QLineEdit>( settingsPanel, "Investigator" ),
+                           visibleButtonWithText<QRadioButton>( settingsPanel, "Database" ),
+                           visibleButtonWithText<QRadioButton>( settingsPanel, "Local Disk" ),
+                           visibleButtonWithText<QPushButton>( settingsPanel, "Help" ),
+                           visibleButtonWithText<QPushButton>( settingsPanel, "Synchronize buffer components with DB" ),
+                           visibleChildByAccessibleName<QLineEdit>( settingsPanel, "Synchronization Status" ) } );
+
+         US_BufferComponent                bcomp;
+         QMap<QString, US_BufferComponent> compMap;
+         US_BufferComponentRequerster      compRequester( &bcomp, compMap );
+         assertTabOrder( compRequester,
+                         { visibleChildByAccessibleName<QLineEdit>( compRequester, "Component Name" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Range Low" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Range High" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Unit" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Density Coefficient Independent of c" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Density Coefficient for sqrt(c) x1E3" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Density Coefficient for c x1E2" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Density Coefficient for c^2 x1E3" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Density Coefficient for c^3 x1E4" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Density Coefficient for c^4 x1E6" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Viscosity Coefficient Independent of c" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Viscosity Coefficient for sqrt(c) x1E3" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Viscosity Coefficient for c x1E2" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Viscosity Coefficient for c^2 x1E3" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Viscosity Coefficient for c^3 x1E4" ),
+                           visibleChildByAccessibleName<QLineEdit>( compRequester, "Viscosity Coefficient for c^4 x1E6" ),
+                           visibleButtonWithText<QCheckBox>( compRequester, "Gradient-Forming" ),
+                           visibleButtonWithText<QPushButton>( compRequester, "Cancel" ),
+                           visibleButtonWithText<QPushButton>( compRequester, "Accept" ) } );
       }
 };
 
