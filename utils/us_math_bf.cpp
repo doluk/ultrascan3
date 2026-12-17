@@ -30,52 +30,6 @@ quint64 bits( const double value ) {
    return b;
 }
 
-// Split the cosedimenting components into the overlay's excess and the
-//  lower solution's excess over what both have in common, by name.  A
-//  component in both layers is an excess of the difference in the layer that
-//  has more, on an offset of the concentration both have; at equal
-//  concentrations it is in neither map.  The result does not depend on the
-//  order of the list (it did: listing the lower entry first gave the excess
-//  plus the excess as offset, and the overlay excess the lower volume).
-//  Sedimenting components (s != 0) are not part of the gradient.
-void split_overlay( const QList<US_CosedComponent>& comps,
-                    QMap<QString, US_CosedComponent>& upper_cosed,
-                    QMap<QString, US_CosedComponent>& lower_cosed ) {
-   QMap<QString, US_CosedComponent> upper_in;
-   QMap<QString, US_CosedComponent> lower_in;
-   for ( const US_CosedComponent& cc : comps ) {
-      if ( cc.s_coeff != 0.0 ) {
-         continue;
-      }
-      ( cc.overlaying ? upper_in : lower_in )[ cc.name ] = cc;
-   }
-   for ( auto it = upper_in.constBegin(); it != upper_in.constEnd(); ++it ) {
-      if ( !lower_in.contains( it.key() ) ) {
-         upper_cosed[ it.key() ] = it.value();
-      }
-   }
-   for ( auto it = lower_in.constBegin(); it != lower_in.constEnd(); ++it ) {
-      if ( !upper_in.contains( it.key() ) ) {
-         lower_cosed[ it.key() ] = it.value();
-         continue;
-      }
-      US_CosedComponent up = upper_in.value( it.key() );
-      US_CosedComponent lo = it.value();
-      if ( fabs( up.conc - lo.conc ) < GSL_ROOT5_DBL_EPSILON ) {
-         continue;   // the same in both layers: part of the base
-      }
-      if ( up.conc > lo.conc ) {
-         up.concentration_offset = lo.conc;
-         up.conc                 = up.conc - lo.conc;
-         upper_cosed[ it.key() ] = up;
-      } else {
-         lo.concentration_offset = up.conc;
-         lo.conc                 = lo.conc - up.conc;
-         lower_cosed[ it.key() ] = lo;
-      }
-   }
-}
-
 // A solute's density or viscosity increment at concentration c, from its
 //  coefficients of sqrt(c), c, c^2, c^3 and c^4 (indices 1 to 5)
 double solute_increment( const double* coeff, const double c, const double sqrt_c )
@@ -83,7 +37,7 @@ double solute_increment( const double* coeff, const double c, const double sqrt_
    return coeff[1] * sqrt_c + c * ( coeff[2] + c * ( coeff[3] + c * ( coeff[4] + c * coeff[5] ) ) );
 }
 
-// Add one overlay component at concentration c to a point of the gradient
+// Add one gradient component at concentration c to a point of the gradient
 void add_component( const US_CosedComponent& comp, const double c, double& dens, double& visc, double& conc )
 {
    const double sqrt_c = sqrt( fabs( c ) );
@@ -92,10 +46,177 @@ void add_component( const US_CosedComponent& comp, const double c, double& dens,
    conc += c;
 }
 
+// True when the coefficients make the density or viscosity depend on the
+//  concentration (indices 1 to 5; index 0 is the base buffer's value)
+bool has_increment( const US_CosedComponent& comp )
+{
+   for ( int ii = 1; ii < 6; ii++ )
+   {
+      if ( comp.dens_coeff[ii] != 0.0 || comp.visc_coeff[ii] != 0.0 )
+      {
+         return true;
+      }
+   }
+   return false;
+}
+
+// True when a component differs between the layers: it needs the expansion
+bool has_step( const QList<US_CosedComponent>& comps )
+{
+   return std::any_of( comps.constBegin(), comps.constEnd(), []( const US_CosedComponent& comp ) { return comp.conc != 0.0; } );
+}
+
 // Size bounds of one thread's cache for one gradient
 const int max_rows = 4096; // ~14 kB each with 1750 eigenvalues
 const int n_slots  = 2;    // gradients cached per thread
 } // namespace
+
+bool US_Math_BF::CosedPartition::needs_codiff() const
+{
+   return !upper_comps.isEmpty() || !lower_comps.isEmpty();
+}
+
+bool US_Math_BF::CosedPartition::needs_eigenvalues() const
+{
+   return has_step( upper_comps ) || has_step( lower_comps );
+}
+
+// A component in both layers is, by name, an excess of the difference in the
+//  layer that has more, on an offset of the concentration both have.  The
+//  result does not depend on the order of the list.
+void US_Math_BF::split_cosed_layers( const QList<US_CosedComponent>&   comps,
+                                     QMap<QString, US_CosedComponent>& upper_cosed,
+                                     QMap<QString, US_CosedComponent>& lower_cosed,
+                                     QMap<QString, US_CosedComponent>& equal_cosed )
+{
+   upper_cosed.clear();
+   lower_cosed.clear();
+   equal_cosed.clear();
+
+   QMap<QString, US_CosedComponent> upper_in;
+   QMap<QString, US_CosedComponent> lower_in;
+   for ( const US_CosedComponent& cc : comps )
+   {
+      ( cc.overlaying ? upper_in : lower_in )[cc.name] = cc;
+   }
+
+   for ( auto it = upper_in.constBegin(); it != upper_in.constEnd(); ++it )
+   {
+      if ( !lower_in.contains( it.key() ) )
+      {
+         US_CosedComponent cc    = it.value();
+         cc.overlaying           = true;
+         cc.concentration_offset = 0.0;
+         upper_cosed[it.key()]   = cc;
+      }
+   }
+
+   for ( auto it = lower_in.constBegin(); it != lower_in.constEnd(); ++it )
+   {
+      US_CosedComponent lo = it.value();
+      if ( !upper_in.contains( it.key() ) )
+      {
+         lo.overlaying           = false;
+         lo.concentration_offset = 0.0;
+         lower_cosed[it.key()]   = lo;
+         continue;
+      }
+
+      US_CosedComponent up = upper_in.value( it.key() );
+      if ( std::fabs( up.conc - lo.conc ) < GSL_ROOT5_DBL_EPSILON )
+      {
+         US_CosedComponent eq    = ( has_increment( up ) && !has_increment( lo ) ) ? up : lo;
+         eq.overlaying           = false;
+         eq.concentration_offset = 0.0;
+         equal_cosed[it.key()]   = eq;
+      }
+      else if ( up.conc > lo.conc )
+      {
+         up.overlaying           = true;
+         up.concentration_offset = lo.conc;
+         up.conc                 = up.conc - lo.conc;
+         upper_cosed[it.key()]   = up;
+      }
+      else
+      {
+         lo.overlaying           = false;
+         lo.concentration_offset = up.conc;
+         lo.conc                 = lo.conc - up.conc;
+         lower_cosed[it.key()]   = lo;
+      }
+   }
+}
+
+US_Math_BF::CosedPartition US_Math_BF::partition_cosed_components( const QList<US_CosedComponent>& comps )
+{
+   QMap<QString, US_CosedComponent> upper_cosed;
+   QMap<QString, US_CosedComponent> lower_cosed;
+   QMap<QString, US_CosedComponent> equal_cosed;
+   split_cosed_layers( comps, upper_cosed, lower_cosed, equal_cosed );
+
+   CosedPartition part;
+   for ( const US_CosedComponent& cc : std::as_const( upper_cosed ) )
+   {
+      if ( cc.s_coeff != 0.0 )
+      {
+         part.sed_comps << cc;
+      }
+      else
+      {
+         part.upper_comps << cc;
+      }
+   }
+   for ( const US_CosedComponent& cc : std::as_const( lower_cosed ) )
+   {
+      if ( cc.s_coeff != 0.0 )
+      {
+         part.sed_comps << cc;
+      }
+      else if ( cc.d_coeff == 0.0 && cc.concentration_offset == 0.0 )
+      {
+         part.base_comps << cc;
+      }
+      else
+      {
+         part.lower_comps << cc;
+      }
+   }
+   for ( const US_CosedComponent& cc : std::as_const( equal_cosed ) )
+   {
+      if ( cc.s_coeff != 0.0 )
+      {
+         continue;
+      }
+      part.equal_comps << cc;
+      if ( has_increment( cc ) )
+      {
+         // The same everywhere: a gradient entry without a step, on an offset
+         US_CosedComponent uniform    = cc;
+         uniform.overlaying           = true;
+         uniform.concentration_offset = cc.conc;
+         uniform.conc                 = 0.0;
+         uniform.d_coeff              = 0.0;
+         part.upper_comps << uniform;
+      }
+   }
+
+   // Every component carries the base buffer's density and viscosity as
+   //  coefficient 0: the base is their mean.  The increments of the other
+   //  coefficients belong to the gradient
+   const QList<US_CosedComponent>& base =
+      !part.base_comps.isEmpty() ? part.base_comps : ( !part.equal_comps.isEmpty() ? part.equal_comps : comps );
+   if ( !base.isEmpty() )
+   {
+      for ( const US_CosedComponent& cc : base )
+      {
+         part.base_density += cc.dens_coeff[0];
+         part.base_viscosity += cc.visc_coeff[0];
+      }
+      part.base_density /= base.size();
+      part.base_viscosity /= base.size();
+   }
+   return part;
+}
 
 //! One thread's caches for one gradient
 struct US_Math_BF::Band_Forming_Gradient::ThreadCache {
@@ -103,7 +224,7 @@ struct US_Math_BF::Band_Forming_Gradient::ThreadCache {
    quint64 last_used = 0;   //!< for replacing the least recently used slot
    //! Eigenfunction values R(beta_i, x) for all eigenvalues, one row per exact radius
    QHash<quint64, QVector<double>> rows;
-   //! Time weights per overlay component and eigenvalue, for (decay_t, decay_cut)
+   //! Time weights per gradient component and eigenvalue, for (decay_t, decay_cut)
    QVector<double> decay_w;
    quint64 decay_t     = 0;
    quint64                         decay_cut   = 0;
@@ -209,14 +330,19 @@ int US_Math_BF::Band_Forming_Gradient::modes_for( const double d_coeff, const do
 
 int US_Math_BF::Band_Forming_Gradient::modes_at( const double dtime ) const
 {
-   if ( eigenvalues.isEmpty() || upper_comps.isEmpty() )
+   if ( eigenvalues.isEmpty() )
    {
       return 0;
    }
-   int n_modes = 0;
-   for ( const US_CosedComponent& comp : upper_comps )
+   int       n_modes = 0;
+   const int n_comp  = static_cast<int>( upper_comps.size() + lower_comps.size() );
+   for ( int ci = 0; ci < n_comp; ci++ )
    {
-      n_modes = qMax( n_modes, modes_for( comp.d_coeff, dtime ) );
+      const US_CosedComponent& comp = gradient_comp( ci );
+      if ( comp.conc != 0.0 )
+      {
+         n_modes = qMax( n_modes, modes_for( comp.d_coeff, dtime ) );
+      }
    }
    return n_modes;
 }
@@ -224,6 +350,29 @@ int US_Math_BF::Band_Forming_Gradient::modes_at( const double dtime ) const
 int US_Math_BF::Band_Forming_Gradient::active_modes( const double t, const double T ) const
 {
    return modes_at( diffusion_time( t, T ) );
+}
+
+bool US_Math_BF::Band_Forming_Gradient::needs_gradient() const
+{
+   return !upper_comps.isEmpty() || !lower_comps.isEmpty();
+}
+
+bool US_Math_BF::Band_Forming_Gradient::needs_eigenvalues() const
+{
+   return has_step( upper_comps ) || has_step( lower_comps );
+}
+
+const US_CosedComponent& US_Math_BF::Band_Forming_Gradient::gradient_comp( const int ci ) const
+{
+   const int n_upper = static_cast<int>( upper_comps.size() );
+   return ( ci < n_upper ) ? upper_comps[ci] : lower_comps[ci - n_upper];
+}
+
+double US_Math_BF::Band_Forming_Gradient::initial_conc( const US_CosedComponent& comp, const double x ) const
+{
+   // The component's excess is in the overlay or in the lower solution
+   const bool in_overlay = !( x > meniscus + overlay_thickness );
+   return ( comp.overlaying == in_overlay ) ? comp.conc + comp.concentration_offset : comp.concentration_offset;
 }
 
 US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const double m, const double b, const double band_loading,
@@ -251,46 +400,12 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const double m, const d
    visc_bfg_data = US_DataIO::RawData();
    dens_bfg_data = US_DataIO::RawData();
    conc_bfg_data = US_DataIO::RawData();
-   QMap<QString, US_CosedComponent> upper_cosed;
-   QMap<QString, US_CosedComponent> lower_cosed;
-   split_overlay( comps, upper_cosed, lower_cosed );
-   // Determine the base of the buffer
-      foreach (US_CosedComponent cosed_comp, comps) {
-         if (cosed_comp.s_coeff != 0.0 )
-         {
-            continue;
-         }
-         if (cosed_comp.overlaying) { continue; } // overlaying components can't be part of the base of the buffer
-         if (lower_cosed.contains(cosed_comp.name) &&
-             (fabs(lower_cosed[cosed_comp.name].conc - cosed_comp.conc) < GSL_ROOT5_DBL_EPSILON)) {
-            // the concentration matches the original one entered. -> part of the buffer base
-            base_comps << cosed_comp;
-            base_density += cosed_comp.dens_coeff[0];
-            base_viscosity += cosed_comp.visc_coeff[0];
-         }
-         else if (!lower_cosed.contains(cosed_comp.name) && !upper_cosed.contains(cosed_comp.name)) {
-            // the component is present with the same concentration in both the upper and lower part
-            //base_comps << cosed_comp;
-            base_density +=
-                            cosed_comp.dens_coeff[1] * sqrt(fabs(cosed_comp.conc)) +
-                            cosed_comp.dens_coeff[2] * cosed_comp.conc +
-                            cosed_comp.dens_coeff[3] * sq(cosed_comp.conc) +
-                            cosed_comp.dens_coeff[4] * pow(cosed_comp.conc, 3) +
-                            cosed_comp.dens_coeff[5] * pow(cosed_comp.conc, 4);
-            base_viscosity +=
-                              cosed_comp.visc_coeff[1] * sqrt(fabs(cosed_comp.conc)) +
-                              cosed_comp.visc_coeff[2] * cosed_comp.conc +
-                              cosed_comp.visc_coeff[3] * sq(cosed_comp.conc) +
-                              cosed_comp.visc_coeff[4] * pow(cosed_comp.conc, 3) +
-                              cosed_comp.visc_coeff[5] * pow(cosed_comp.conc, 4);
-         }
-      }
-   // normalize base density and viscosity
-   base_density = base_density / base_comps.count();
-   base_viscosity = base_viscosity / base_comps.count();
-   // init upper_comps and lower_comps
-   foreach (US_CosedComponent i, upper_cosed) { upper_comps << i; }
-   foreach (US_CosedComponent i, lower_cosed) { lower_comps << i; }
+   const US_Math_BF::CosedPartition part = US_Math_BF::partition_cosed_components( comps );
+   base_comps                            = part.base_comps;
+   upper_comps                           = part.upper_comps;
+   lower_comps                           = part.lower_comps;
+   base_density                          = part.base_density;
+   base_viscosity                        = part.base_viscosity;
    DbgLv(1) << "Constructor BFG finished bc uc lc" << base_comps.count() << upper_comps.count() << lower_comps.count();
    DbgLv(1) << "Constructor BFG finished bd bv" << base_density << base_viscosity << cp_angle;
 
@@ -397,47 +512,12 @@ US_Math_BF::Band_Forming_Gradient::Band_Forming_Gradient(const US_SimulationPara
    lower_volume = M_PI * cp_pathlen * cp_angle / 360 * (sq(bottom) - sq(meniscus + overlay_thickness));
    Nx = 0;
    dt = 0.0;
-   QList<US_CosedComponent> comps = buffer->cosed_component;
-   QMap<QString, US_CosedComponent> upper_cosed;
-   QMap<QString, US_CosedComponent> lower_cosed;
-   split_overlay( comps, upper_cosed, lower_cosed );
-   // Determine the base of the buffer
-      foreach (US_CosedComponent cosed_comp, comps) {
-         if (cosed_comp.s_coeff != 0.0 )
-         {
-            continue;
-         }
-         if (cosed_comp.overlaying) { continue; } // overlaying components can't be part of the base of the buffer
-         if (lower_cosed.contains(cosed_comp.name) &&
-             (fabs(lower_cosed[cosed_comp.name].conc - cosed_comp.conc) < GSL_ROOT5_DBL_EPSILON)) {
-            // the concentration matches the original one entered. -> part of the buffer base
-            base_comps << cosed_comp;
-            base_density += cosed_comp.dens_coeff[0];
-            base_viscosity += cosed_comp.visc_coeff[0];
-         }
-         else if (!lower_cosed.contains(cosed_comp.name) && !upper_cosed.contains(cosed_comp.name)) {
-            // the component is present with the same concentration in both the upper and lower part
-            base_comps << cosed_comp;
-            base_density += cosed_comp.dens_coeff[0] +
-                            cosed_comp.dens_coeff[1] * sqrt(fabs(cosed_comp.conc)) +
-                            cosed_comp.dens_coeff[2] * cosed_comp.conc +
-                            cosed_comp.dens_coeff[3] * sq(cosed_comp.conc) +
-                            cosed_comp.dens_coeff[4] * pow(cosed_comp.conc, 3) +
-                            cosed_comp.dens_coeff[5] * pow(cosed_comp.conc, 4);
-            base_viscosity += cosed_comp.visc_coeff[0] +
-                              cosed_comp.visc_coeff[1] * sqrt(fabs(cosed_comp.conc)) +
-                              cosed_comp.visc_coeff[2] * cosed_comp.conc +
-                              cosed_comp.visc_coeff[3] * sq(cosed_comp.conc) +
-                              cosed_comp.visc_coeff[4] * pow(cosed_comp.conc, 3) +
-                              cosed_comp.visc_coeff[5] * pow(cosed_comp.conc, 4);
-         }
-      }
-   // normalize base density and viscosity
-   base_density = base_density / base_comps.count();
-   base_viscosity = base_viscosity / base_comps.count();
-   // init upper_comps and lower_comps
-      foreach (US_CosedComponent i, upper_cosed) { upper_comps << i; }
-      foreach (US_CosedComponent i, lower_cosed) { lower_comps << i; }
+   const US_Math_BF::CosedPartition part  = US_Math_BF::partition_cosed_components( buffer->cosed_component );
+   base_comps                             = part.base_comps;
+   upper_comps                            = part.upper_comps;
+   lower_comps                            = part.lower_comps;
+   base_density                           = part.base_density;
+   base_viscosity                         = part.base_viscosity;
    DbgLv(1) << "Constructor BFG finished bc uc lc" << base_comps.count() << upper_comps.count() << lower_comps.count();
    DbgLv(1) << "Constructor BFG finished bd bv" << base_density << base_viscosity << cp_angle;
 
@@ -706,17 +786,24 @@ double US_Math_BF::Band_Forming_Gradient::calc_eq_comp_conc( const US_CosedCompo
 
 double US_Math_BF::Band_Forming_Gradient::calc_comp_conc(const double &x, const double &t, const double &temp,
                                                          const US_CosedComponent &cosed_comp) {
-   for ( int ci = 0; ci < upper_comps.size(); ci++ ) {
-      if ( upper_comps[ ci ] == cosed_comp ) {
+   const int n_comp = static_cast<int>( upper_comps.size() + lower_comps.size() );
+   for ( int ci = 0; ci < n_comp; ci++ )
+   {
+      if ( gradient_comp( ci ) == cosed_comp )
+      {
          return comp_conc( ci, x, t, temp );
       }
    }
-   // Not an overlay component: the same expansion, without the weight cache
-   const double eq_conc = calc_eq_comp_conc(cosed_comp);
-   if (t < 1){
-      return ( x > meniscus + overlay_thickness ) ? cosed_comp.concentration_offset
-                                                  : cosed_comp.conc + cosed_comp.concentration_offset;
+   // Not a gradient component: the same expansion, without the weight cache
+   if ( cosed_comp.conc == 0.0 )
+   {
+      return cosed_comp.concentration_offset;
    }
+   if ( t < 1 )
+   {
+      return initial_conc( cosed_comp, x );
+   }
+   const double  eq_conc    = calc_eq_comp_conc( cosed_comp );
    const double  dtime      = diffusion_time( t, temp );
    const double  exp_factor = -cosed_comp.d_coeff * dtime;
    const int     n_modes    = modes_for( cosed_comp.d_coeff, dtime );
@@ -726,19 +813,19 @@ double US_Math_BF::Band_Forming_Gradient::calc_comp_conc(const double &x, const 
    {
       decay += pre_calc_betas[i] * row[i] * exp( exp_factor * sq( eigenvalues[i] ) );
    }
-   return eq_conc + decay * cosed_comp.conc;
+   return eq_conc + decay * ( cosed_comp.overlaying ? cosed_comp.conc : -cosed_comp.conc );
 }
 
 const double* US_Math_BF::Band_Forming_Gradient::decay_weights( const double dtime ) const
 {
    // norm * overlay integral * exp(-D20 beta^2 dtime) depends on the diffusion
-   //  time (and on the mode cutoff) only: one vector per overlay component, made
+   //  time (and on the mode cutoff) only: one vector per gradient component, made
    //  once per dtime and used at every x
    ThreadCache&  tc      = thread_cache();
    const quint64 s_key   = bits( dtime );
    const quint64 cut_key = bits( mode_cutoff );
    const int     n_eig   = static_cast<int>( eigenvalues.size() );
-   const int     n_comp  = static_cast<int>( upper_comps.size() );
+   const int     n_comp  = static_cast<int>( upper_comps.size() + lower_comps.size() );
    if ( tc.decay_valid && s_key == tc.decay_t && cut_key == tc.decay_cut && tc.decay_w.size() == n_comp * n_eig )
    {
       return tc.decay_w.constData();
@@ -746,8 +833,13 @@ const double* US_Math_BF::Band_Forming_Gradient::decay_weights( const double dti
    tc.decay_w.fill( 0.0, n_comp * n_eig );
    for ( int ci = 0; ci < n_comp; ci++ )
    {
-      const double exp_factor = -upper_comps[ ci ].d_coeff * dtime;
-      const int    n_modes    = modes_for( upper_comps[ci].d_coeff, dtime );
+      const US_CosedComponent& comp = gradient_comp( ci );
+      if ( comp.conc == 0.0 )
+      {
+         continue; // uniform: nothing decays
+      }
+      const double exp_factor = -comp.d_coeff * dtime;
+      const int    n_modes    = modes_for( comp.d_coeff, dtime );
       double*      w          = tc.decay_w.data() + ci * n_eig;
       for ( int i = 0; i < n_modes; i++ )
       {
@@ -762,11 +854,14 @@ const double* US_Math_BF::Band_Forming_Gradient::decay_weights( const double dti
 
 double US_Math_BF::Band_Forming_Gradient::comp_conc( const int ci, const double x, const double t, const double temp ) const
 {
-   const US_CosedComponent& cosed_comp = upper_comps[ ci ];
+   const US_CosedComponent& cosed_comp = gradient_comp( ci );
+   if ( cosed_comp.conc == 0.0 )
+   {
+      return cosed_comp.concentration_offset;
+   }
    if ( t < 1 )
    {
-      return ( x > meniscus + overlay_thickness ) ? cosed_comp.concentration_offset
-                                                  : cosed_comp.conc + cosed_comp.concentration_offset;
+      return initial_conc( cosed_comp, x );
    }
    const int     n_eig   = static_cast<int>( eigenvalues.size() );
    const double  dtime   = diffusion_time( t, temp );
@@ -779,7 +874,10 @@ double US_Math_BF::Band_Forming_Gradient::comp_conc( const int ci, const double 
    {
       decay += w[ i ] * row[ i ];
    }
-   return calc_eq_comp_conc( cosed_comp ) + decay * cosed_comp.conc;
+   // The eigenfunctions integrate to zero over the cell: the lower solution's
+   //  integral is the negative of the overlay's
+   const double signed_conc = cosed_comp.overlaying ? cosed_comp.conc : -cosed_comp.conc;
+   return calc_eq_comp_conc( cosed_comp ) + decay * signed_conc;
 }
 
 std::array<double, 3> US_Math_BF::Band_Forming_Gradient::component_sums( const double x, const double t, const double T ) const
@@ -788,10 +886,10 @@ std::array<double, 3> US_Math_BF::Band_Forming_Gradient::component_sums( const d
    double       dens_inc = 0.0;
    double       visc_inc = 0.0;
    double       conc     = 0.0;
-   // Only the overlay components form a gradient (see the constructor)
-   for ( int ci = 0; ci < upper_comps.size(); ci++ )
+   const int    n_comp   = static_cast<int>( upper_comps.size() + lower_comps.size() );
+   for ( int ci = 0; ci < n_comp; ci++ )
    {
-      add_component( upper_comps[ci], comp_conc( ci, x, t, temp ), dens_inc, visc_inc, conc );
+      add_component( gradient_comp( ci ), comp_conc( ci, x, t, temp ), dens_inc, visc_inc, conc );
    }
    return std::array<double, 3>{ dens_inc, visc_inc, conc };
 }
@@ -799,7 +897,8 @@ std::array<double, 3> US_Math_BF::Band_Forming_Gradient::component_sums( const d
 bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
    const int N, const double* x, const double &t, const double &T, double* Dens, double* Visc) {
    // check if eigenvalues exist already
-   if ( eigenvalues.isEmpty()) {
+   if ( is_empty || ( needs_eigenvalues() && eigenvalues.isEmpty() ) )
+   {
       return false;
    }
    // Dens and Visc hold the base buffer: add the gradient's increments
@@ -814,7 +913,8 @@ bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
 bool US_Math_BF::Band_Forming_Gradient::adjust_sd(
    const double &x, const double &t, double &s, double &d, const double &T, const double &vbar) {
    // check if eigenvalues exist already
-   if (eigenvalues.isEmpty()) {
+   if ( is_empty || ( needs_eigenvalues() && eigenvalues.isEmpty() ) )
+   {
       return false;
    }
    const std::array<double, 3> sums = component_sums( x, t, T );
@@ -835,7 +935,8 @@ bool US_Math_BF::Band_Forming_Gradient::adjust_sd(
 bool US_Math_BF::Band_Forming_Gradient::calc_dens_visc(
    const double &x, const double &t, const double& T, double &dens, double &visc, double& conc) {
    // check if eigenvalues exist already
-   if (eigenvalues.isEmpty()) {
+   if ( is_empty || ( needs_eigenvalues() && eigenvalues.isEmpty() ) )
+   {
       return false;
    }
    const std::array<double, 3> sums = component_sums( x, t, T );
@@ -868,14 +969,20 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
    double duration = editedData->scanData.last().seconds;
    simparms.radial_resolution =
       ( visc_bfg_data.radius( Nx - 1 ) - visc_bfg_data.radius( 0 ) ) / static_cast<double>(Nx - 1);
+   // The components forming the gradient, in either layer
+   const QList<US_CosedComponent> gradient_comps = upper_comps + lower_comps;
    // Calculate dt
    double max_D = 0.0;
-   for (US_CosedComponent &cosed_comp: upper_comps) {
-      max_D = qMax(max_D,cosed_comp.d_coeff);
+   for ( const US_CosedComponent& comp : gradient_comps )
+   {
+      if ( comp.conc != 0.0 )
+      {
+         max_D = qMax( max_D, comp.d_coeff );
+      }
    }
 
    // Declares the scan structure and set the lower limit for dt to keep workload reasonable
-   // (no diffusing overlay component: the profile stays the initial step,
+   // (no diffusing gradient component: the profile stays the initial step,
    //  and the steps need a finite size all the same)
    dt = ( max_D > 0.0 ) ? qMax(simparms.radial_resolution*simparms.radial_resolution / 6 / max_D, 5.0) : 5.0;
    DbgLv(2) << "max D " << max_D << "; dt " << dt;
@@ -944,7 +1051,7 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
          dtime_S << sval;
          prev_scale = scale;
       }
-      // The scan starts as the base buffer without the overlay's components
+      // The scan starts as the base buffer without the gradient's components
       US_DataIO::Scan scan;
       scan.temperature = temp;
       scan.rpm         = rpm;
@@ -999,26 +1106,25 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
    int first = 0;
    while ( first < n_scan && dens_bfg_data.scanData[first].seconds < 1 )
    {
-      for ( const US_CosedComponent& comp : upper_comps )
+      for ( const US_CosedComponent& comp : gradient_comps )
       {
          for ( int jj = 0; jj < Nx; jj++ )
          {
-            const double c =
-               ( radii[jj] > meniscus + overlay_thickness ) ? comp.concentration_offset : comp.conc + comp.concentration_offset;
-            add_at( first, jj, comp, c );
+            add_at( first, jj, comp, initial_conc( comp, radii[jj] ) );
          }
       }
       first++;
    }
 
-   if ( first < n_scan && !upper_comps.isEmpty() )
+   if ( first < n_scan && !gradient_comps.isEmpty() )
    {
-      if ( eigenvalues.isEmpty() )
+      const bool stepped = needs_eigenvalues();
+      if ( stepped && eigenvalues.isEmpty() )
       {
          // Without eigenvalues there is no expansion: the equilibrium values
          for ( int ss = first; ss < n_scan; ss++ )
          {
-            for ( const US_CosedComponent& comp : upper_comps )
+            for ( const US_CosedComponent& comp : gradient_comps )
             {
                const double eq_conc = calc_eq_comp_conc( comp );
                for ( int jj = 0; jj < Nx; jj++ )
@@ -1033,16 +1139,20 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
          // The eigenfunctions at all radii, for the modes left at the first time
          //  (the most: the diffusion time only grows).  Local, so that it is
          //  freed once the table is done
-         const int           n_modes_max = modes_at( dtime_S[first] );
-         std::vector<double> R( static_cast<size_t>( Nx ) * n_modes_max );
-         for ( int jj = 0; jj < Nx; jj++ )
+         const int           n_modes_max = stepped ? modes_at( dtime_S[first] ) : 0;
+         std::vector<double> R;
+         if ( n_modes_max > 0 )
          {
-            double* row = R.data() + static_cast<size_t>( jj ) * n_modes_max;
-            for ( int i = 0; i < n_modes_max; i++ )
+            R.resize( static_cast<size_t>( Nx ) * n_modes_max );
+            for ( int jj = 0; jj < Nx; jj++ )
             {
-               double j0, y0;
-               US_Bessel::j0y0( eigenvalues[i] * radii[jj], j0, y0 );
-               row[i] = j0 * eig_Y1b[i] - y0 * eig_J1b[i];
+               double* row = R.data() + static_cast<size_t>( jj ) * n_modes_max;
+               for ( int i = 0; i < n_modes_max; i++ )
+               {
+                  double j0, y0;
+                  US_Bessel::j0y0( eigenvalues[i] * radii[jj], j0, y0 );
+                  row[i] = j0 * eig_Y1b[i] - y0 * eig_J1b[i];
+               }
             }
          }
 
@@ -1051,15 +1161,25 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
          std::vector<double> w( n_modes_max );
          for ( int ss = first; ss < n_scan; ss++ )
          {
-            for ( const US_CosedComponent& comp : upper_comps )
+            for ( const US_CosedComponent& comp : gradient_comps )
             {
+               if ( comp.conc == 0.0 )
+               {
+                  // Uniform: the same at every radius and time
+                  for ( int jj = 0; jj < Nx; jj++ )
+                  {
+                     add_at( ss, jj, comp, comp.concentration_offset );
+                  }
+                  continue;
+               }
                const int    n_modes    = std::min( modes_for( comp.d_coeff, dtime_S[ss] ), n_modes_max );
                const double exp_factor = -comp.d_coeff * dtime_S[ss];
                for ( int i = 0; i < n_modes; i++ )
                {
                   w[i] = pre_calc_betas[i] * exp( exp_factor * sq( eigenvalues[i] ) );
                }
-               const double eq_conc = calc_eq_comp_conc( comp );
+               const double eq_conc     = calc_eq_comp_conc( comp );
+               const double signed_conc = comp.overlaying ? comp.conc : -comp.conc;
                for ( int jj = 0; jj < Nx; jj++ )
                {
                   const double* row   = R.data() + static_cast<size_t>( jj ) * n_modes_max;
@@ -1068,7 +1188,7 @@ US_Math_BF::Band_Forming_Gradient::calculate_gradient(
                   {
                      decay += w[i] * row[i];
                   }
-                  add_at( ss, jj, comp, eq_conc + decay * comp.conc );
+                  add_at( ss, jj, comp, eq_conc + decay * signed_conc );
                }
             }
          }
@@ -1128,7 +1248,10 @@ US_Math_BF::Band_Forming_Gradient::interpolateCCodiff(
    {
       // no precalculated data is available, calculate it manually; only this
       //  needs the eigenvalues
-      ensure_eigenvalues();
+      if ( needs_eigenvalues() )
+      {
+         ensure_eigenvalues();
+      }
       calc_dens_visc(N, x, t, temp, DensCosed, ViscCosed );
       return;
    }
@@ -1212,7 +1335,10 @@ US_Math_BF::Band_Forming_Gradient::interpolateCCodiff(
       // no precalculated data is available, calculate it manually; as in the
       //  table path below, the arrays hold the base buffer and get the increments.
       //  Only this needs the eigenvalues
-      ensure_eigenvalues();
+      if ( needs_eigenvalues() )
+      {
+         ensure_eigenvalues();
+      }
       for ( int ii = 0; ii < N; ii++ )
       {
          const std::array<double, 3> sums = component_sums( x[ii], t, temp );

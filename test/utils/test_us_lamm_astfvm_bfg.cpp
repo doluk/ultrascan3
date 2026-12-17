@@ -223,3 +223,183 @@ TEST_F( TestUSLammAstfvmBfg, ValidateBfgReusesOwnedGradientWhenTableNeedsExtensi
    ASSERT_EQ( fresh.calculate( fresh_dat ), 0 );
    EXPECT_TRUE( sameSolution( long_dat, fresh_dat ) );
 }
+
+namespace
+{
+// A band-forming run of idealModel() in a buffer
+int simulate( const US_Buffer& buffer, US_DataIO::RawData& data )
+{
+   US_Model                model = idealModel();
+   US_SimulationParameters sp    = bandParameters();
+   US_LammAstfvm           astfvm( model, sp );
+   astfvm.set_buffer( buffer );
+   return astfvm.calculate( data );
+}
+
+// Largest difference over all scans and radii.  NaN, which passes neither
+//  EXPECT_LT nor EXPECT_GT, for unequal grids or a value that is not finite
+double max_abs_diff( const US_DataIO::RawData& first, const US_DataIO::RawData& second )
+{
+   if ( first.scanData.size() != second.scanData.size() || first.xvalues.size() != second.xvalues.size() )
+   {
+      return std::nan( "" );
+   }
+   double max_diff = 0.0;
+   for ( int ss = 0; ss < first.scanData.size(); ss++ )
+   {
+      for ( int ii = 0; ii < first.xvalues.size(); ii++ )
+      {
+         const double diff = fabs( first.scanData[ss].rvalues[ii] - second.scanData[ss].rvalues[ii] );
+         if ( !std::isfinite( diff ) )
+         {
+            return std::nan( "" );
+         }
+         max_diff = qMax( max_diff, diff );
+      }
+   }
+   return max_diff;
+}
+
+// Every value finite, and some solute in the cell
+::testing::AssertionResult holdsSolute( const US_DataIO::RawData& data )
+{
+   double max_conc = 0.0;
+   for ( int ss = 0; ss < data.scanData.size(); ss++ )
+   {
+      for ( int ii = 0; ii < data.xvalues.size(); ii++ )
+      {
+         const double conc = data.scanData[ss].rvalues[ii];
+         if ( !std::isfinite( conc ) )
+         {
+            return ::testing::AssertionFailure() << "scan " << ss << " point " << ii << ": " << conc;
+         }
+         max_conc = qMax( max_conc, conc );
+      }
+   }
+   if ( max_conc <= 0.0 )
+   {
+      return ::testing::AssertionFailure() << "the solution holds no solute";
+   }
+   return ::testing::AssertionSuccess();
+}
+} // namespace
+
+// A component with the same concentration in both layers forms no gradient, but
+//  it is still in the solution: it raises density and viscosity everywhere, as
+//  much as if the buffer's own values held its share
+TEST_F( TestUSLammAstfvmBfg, EqualConcentrationComponentAffectsAstfvmSimulation )
+{
+   const double      NACL_DENS = 0.006;  // 0.15 M * 0.04
+   const double      NACL_VISC = 0.0015; // 0.15 M * 0.01
+
+   US_CosedComponent tris;
+   tris.name          = "Tris";
+   tris.conc          = 0.02;
+   tris.overlaying    = false;
+   tris.s_coeff       = 0.0;
+   tris.d_coeff       = 0.0;
+   tris.vbar          = 1.0;
+   tris.dens_coeff[0] = BASE_DENS;
+   tris.visc_coeff[0] = BASE_VISC;
+
+   US_CosedComponent nacl;
+   nacl.name          = "NaCl";
+   nacl.conc          = 0.15;
+   nacl.overlaying    = false;
+   nacl.s_coeff       = 0.0;
+   nacl.d_coeff       = 1.5e-5;
+   nacl.vbar          = 1.0;
+   nacl.dens_coeff[0] = BASE_DENS;
+   nacl.visc_coeff[0] = BASE_VISC;
+   nacl.dens_coeff[2] = 0.04;
+   nacl.visc_coeff[2] = 0.01;
+
+   US_CosedComponent nacl_overlay = nacl;
+   nacl_overlay.overlaying        = true;
+
+   const US_Buffer buf_no_nacl = overlayBuffer();
+
+   US_Buffer       buf_equal = overlayBuffer();
+   buf_equal.cosed_component << tris << nacl << nacl_overlay;
+
+   // NaCl folded into the base buffer instead of being listed
+   US_Buffer buf_ref = overlayBuffer();
+   buf_ref.density += NACL_DENS;
+   buf_ref.viscosity += NACL_VISC;
+   for ( US_CosedComponent& comp : buf_ref.cosed_component )
+   {
+      comp.dens_coeff[0] += NACL_DENS;
+      comp.visc_coeff[0] += NACL_VISC;
+   }
+
+   US_DataIO::RawData dat_equal   = emptyRun( 600.0 );
+   US_DataIO::RawData dat_ref     = emptyRun( 600.0 );
+   US_DataIO::RawData dat_no_nacl = emptyRun( 600.0 );
+   ASSERT_EQ( simulate( buf_equal, dat_equal ), 0 );
+   ASSERT_EQ( simulate( buf_ref, dat_ref ), 0 );
+   ASSERT_EQ( simulate( buf_no_nacl, dat_no_nacl ), 0 );
+   ASSERT_TRUE( holdsSolute( dat_equal ) );
+   ASSERT_TRUE( holdsSolute( dat_ref ) );
+   ASSERT_TRUE( holdsSolute( dat_no_nacl ) );
+
+   // not sameSolution()'s tolerance: the two buffers need not step alike
+   EXPECT_LT( max_abs_diff( dat_equal, dat_ref ), 1.0e-5 ) << "NaCl in both layers differs from NaCl in the base buffer";
+   EXPECT_GT( max_abs_diff( dat_equal, dat_no_nacl ), 1.0e-3 ) << "NaCl in both layers is ignored";
+}
+
+// A component in the lower layer alone diffuses up into the band, although no
+//  overlay component diffuses
+TEST_F( TestUSLammAstfvmBfg, LowerDiffusingComponentAffectsAstfvmSimulation )
+{
+   US_CosedComponent base;
+   base.name          = "D2O buffer";
+   base.conc          = 1.0;
+   base.overlaying    = false;
+   base.s_coeff       = 0.0;
+   base.d_coeff       = 0.0;
+   base.vbar          = 1.0;
+   base.dens_coeff[0] = BASE_DENS;
+   base.visc_coeff[0] = BASE_VISC;
+
+   US_CosedComponent sucrose;
+   sucrose.name          = "Sucrose";
+   sucrose.conc          = 0.5;
+   sucrose.overlaying    = false;
+   sucrose.s_coeff       = 0.0;
+   sucrose.d_coeff       = 4.5e-6;
+   sucrose.vbar          = 0.61;
+   sucrose.dens_coeff[0] = BASE_DENS;
+   sucrose.visc_coeff[0] = BASE_VISC;
+   sucrose.dens_coeff[2] = 0.13;
+   sucrose.visc_coeff[2] = 0.25;
+
+   US_Buffer buf_plain;
+   buf_plain.density         = BASE_DENS;
+   buf_plain.viscosity       = BASE_VISC;
+   buf_plain.compressibility = 0.0;
+   buf_plain.manual          = false;
+
+   US_Buffer buf_lower       = buf_plain;
+   buf_lower.cosed_component = QList<US_CosedComponent>() << base << sucrose;
+
+   US_Model                model     = idealModel();
+   US_SimulationParameters sp        = bandParameters();
+   US_DataIO::RawData      dat_lower = emptyRun( 600.0 );
+   US_LammAstfvm           astfvm_lower( model, sp );
+   astfvm_lower.set_buffer( buf_lower );
+   ASSERT_EQ( astfvm_lower.calculate( dat_lower ), 0 );
+
+   US_DataIO::RawData dat_plain = emptyRun( 600.0 );
+   ASSERT_EQ( simulate( buf_plain, dat_plain ), 0 );
+
+   EXPECT_NE( astfvm_lower.bandFormingGradient, nullptr );
+   if ( astfvm_lower.bandFormingGradient != nullptr )
+   {
+      EXPECT_FALSE( astfvm_lower.bandFormingGradient->eigenvalues.isEmpty() );
+      EXPECT_GT( astfvm_lower.bandFormingGradient->dens_bfg_data.scanCount(), 1 );
+   }
+
+   EXPECT_TRUE( holdsSolute( dat_lower ) );
+   EXPECT_TRUE( holdsSolute( dat_plain ) );
+   EXPECT_GT( max_abs_diff( dat_lower, dat_plain ), 1.0e-3 ) << "the lower layer's sucrose is ignored";
+}

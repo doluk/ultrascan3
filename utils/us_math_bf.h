@@ -24,6 +24,35 @@
 class US_UTIL_EXTERN US_Math_BF final : public QObject {
    Q_OBJECT
    public:
+      //! \brief Partition of a buffer's cosedimenting components into base,
+      //!        equal-concentration, overlay excess, lower excess, and sedimenting groups.
+      struct US_UTIL_EXTERN CosedPartition
+      {
+            QList<US_CosedComponent> base_comps;  //!< Lower-only non-diffusing/non-sedimenting (s == 0, D == 0)
+            QList<US_CosedComponent> equal_comps; //!< Same concentration in overlay and lower layers (s == 0)
+            QList<US_CosedComponent> upper_comps; //!< Overlay excess (s == 0) + uniform poly increments (conc=0, offset=c)
+            QList<US_CosedComponent> lower_comps; //!< Lower excess or lower-only diffusing (s == 0, overlaying=false)
+            QList<US_CosedComponent> sed_comps;   //!< Sedimenting excess components (s != 0)
+            double                   base_density   = 0.0;
+            double                   base_viscosity = 0.0;
+
+            //! \brief True when any gradient component (overlay, lower, or uniform poly increment) contributes
+            bool                     needs_codiff() const;
+            //! \brief True when any gradient component has a spatial step (conc != 0) requiring eigenfunction expansion
+            bool                     needs_eigenvalues() const;
+      };
+
+      //! \brief Order-independent split of raw components into overlay excess, lower excess, and equal-concentration maps.
+      //!        Preserves all components regardless of s_coeff/d_coeff so GUI and solvers share one split rule.
+      static void           split_cosed_layers( const QList<US_CosedComponent>&   comps,
+                                                QMap<QString, US_CosedComponent>& upper_cosed,
+                                                QMap<QString, US_CosedComponent>& lower_cosed,
+                                                QMap<QString, US_CosedComponent>& equal_cosed );
+
+      //! \brief Partition components into base, equal, upper/lower diffusive gradient, and sedimenting lists,
+      //!        and compute base_density/base_viscosity without dividing increments by N or dividing by 0.
+      static CosedPartition partition_cosed_components( const QList<US_CosedComponent>& comps );
+
       //! \brief Class to represent a solver using the secant method.
       //! \note The current implementation works fine for the roots with a change in the leading sign, it struggles with
       //! minima/maxima which are at the same time roots due to the method of choice. As a first step into solving that
@@ -129,8 +158,13 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             }
 
             //! \brief The number of modes the expansion sums at time t and temperature T
-            //!        (that of the slowest diffusing overlay component)
+            //!        (that of the slowest diffusing gradient component)
             int     active_modes( double t, double T ) const;
+
+            //! \brief True when this gradient has any contributing component (overlay, lower, or uniform poly increment)
+            bool    needs_gradient() const;
+            //! \brief True when any active gradient component has a non-zero spatial step (conc != 0)
+            bool    needs_eigenvalues() const;
 
             void load_data( const US_DataIO::RawData* dens, const US_DataIO::RawData* visc, const US_DataIO::RawData* conc);
 
@@ -249,7 +283,7 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             double                          mode_cutoff;
             //! The number of modes of a component with d_coeff at diffusion time dtime
             int                             modes_for( double d_coeff, double dtime ) const;
-            //! The largest modes_for() of the overlay components at diffusion time dtime
+            //! The largest modes_for() of the stepped gradient components at diffusion time dtime
             int                             modes_at( double dtime ) const;
             //! Temperature history of calculate_gradient(): times and diffusion times
             //!  S(t) = integral of diffusion_scale( T(t') ) dt' from 0 to t
@@ -270,15 +304,21 @@ class US_UTIL_EXTERN US_Math_BF final : public QObject {
             //! \brief The eigenfunction values of all eigenvalues at radius x, from the row cache
             const double* eigenfunction_row( double x ) const;
 
-            //! \brief norm * overlay integral * exp(-D20 beta^2 dtime) for every overlay component
-            //!        (rows of eigenvalues.size(), zero beyond the component's modes_for()),
-            //!        cached per thread for the last dtime
+            //! \brief norm * overlay integral * exp(-D20 beta^2 dtime) for every gradient component
+            //!        (rows of eigenvalues.size(), zero beyond the component's modes_for() and for
+            //!        uniform components), cached per thread for the last dtime
             const double* decay_weights( double dtime ) const;
 
-            //! \brief Concentration of overlay component ci at (x, t)
+            //! \brief Gradient component ci: the upper_comps, followed by the lower_comps
+            const US_CosedComponent&        gradient_comp( int ci ) const;
+
+            //! \brief Concentration of a component at radius x in the initial, unmixed layers
+            double                          initial_conc( const US_CosedComponent& comp, double x ) const;
+
+            //! \brief Concentration of gradient component ci at (x, t)
             double comp_conc( int ci, double x, double t, double temp ) const;
 
-            //! \brief The summed overlay-component contributions at (x, t, T): density and
+            //! \brief The summed gradient-component contributions at (x, t, T): density and
             //!        viscosity increments (without the base buffer) and concentration
             std::array<double, 3>           component_sums( double x, double t, double T ) const;
 

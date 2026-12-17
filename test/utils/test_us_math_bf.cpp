@@ -710,3 +710,264 @@ TEST_F( TestUSMathBF, ModeCutoffMatchesFullExpansion )
    EXPECT_LT( max_dvisc, 1.0e-12 );
    EXPECT_LT( max_dconc, 1.0e-12 );
 }
+
+// A component with the same concentration in both layers is everywhere: it adds
+//  its full increment, and is not averaged over the buffer's base components
+TEST_F( TestUSMathBF, EqualConcentrationComponentContributesWithMultipleBaseComponents )
+{
+   const US_CosedComponent h2o = components()[0];
+   const US_CosedComponent d2o = components()[1];
+
+   US_CosedComponent       tris;
+   tris.name          = "Tris";
+   tris.conc          = 0.02;
+   tris.overlaying    = false;
+   tris.s_coeff       = 0.0;
+   tris.d_coeff       = 0.0;
+   tris.vbar          = 1.0;
+   tris.dens_coeff[0] = BASE_DENS;
+   tris.visc_coeff[0] = BASE_VISC;
+
+   US_CosedComponent nacl_lo;
+   nacl_lo.name              = "NaCl";
+   nacl_lo.conc              = 0.15;
+   nacl_lo.overlaying        = false;
+   nacl_lo.s_coeff           = 0.0;
+   nacl_lo.d_coeff           = 1.5e-5;
+   nacl_lo.vbar              = 1.0;
+   nacl_lo.dens_coeff[0]     = BASE_DENS;
+   nacl_lo.visc_coeff[0]     = BASE_VISC;
+   nacl_lo.dens_coeff[2]     = 0.04;
+   nacl_lo.visc_coeff[2]     = 0.01;
+   US_CosedComponent nacl_up = nacl_lo;
+   nacl_up.overlaying        = true;
+
+   QList<US_CosedComponent>          comps     = QList<US_CosedComponent>() << d2o << tris << nacl_lo << nacl_up << h2o;
+   QList<US_CosedComponent>          ref_comps = QList<US_CosedComponent>() << h2o << d2o;
+   US_Math_BF::Band_Forming_Gradient bfg( MENISCUS, BOTTOM, VOLUME, comps, PATHLEN, ANGLE );
+   US_Math_BF::Band_Forming_Gradient ref_bfg( MENISCUS, BOTTOM, VOLUME, ref_comps, PATHLEN, ANGLE );
+   bfg.get_eigenvalues();
+   ref_bfg.get_eigenvalues();
+
+   const double nacl_ddens = 0.04 * 0.15;
+   const double nacl_dvisc = 0.01 * 0.15;
+
+   EXPECT_NEAR( bfg.base_density, BASE_DENS, 1.0e-12 );
+   EXPECT_NEAR( bfg.base_viscosity, BASE_VISC, 1.0e-12 );
+
+   // Direct evaluation
+   for ( double xx : { 6.12, 6.25, 6.8 } )
+   {
+      double dens, visc, conc, ref_dens, ref_visc, ref_conc;
+      EXPECT_TRUE( bfg.calc_dens_visc( xx, 600.0, 293.15, dens, visc, conc ) );
+      EXPECT_TRUE( ref_bfg.calc_dens_visc( xx, 600.0, 293.15, ref_dens, ref_visc, ref_conc ) );
+      EXPECT_NEAR( dens, ref_dens + nacl_ddens, 1.0e-12 ) << "x " << xx;
+      EXPECT_NEAR( visc, ref_visc + nacl_dvisc, 1.0e-12 ) << "x " << xx;
+   }
+
+   // s and D of the local buffer
+   const double vbar = 0.7468;
+   const double s20w = 2.0e-13;
+   const double D20w = 1.1e-6;
+   for ( double tc : { 4.0, 20.0, 25.0 } )
+   {
+      double ref_dens, ref_visc, ref_conc;
+      EXPECT_TRUE( ref_bfg.calc_dens_visc( 6.16, 900.0, tc + K0, ref_dens, ref_visc, ref_conc ) );
+
+      US_Math2::SolutionData sd{};
+      sd.density   = ref_dens + nacl_ddens;
+      sd.viscosity = ref_visc + nacl_dvisc;
+      sd.vbar20    = vbar;
+      sd.vbar      = vbar;
+      sd.manual    = false;
+      US_Math2::data_correction( tc, sd );
+
+      double ss = s20w;
+      double dd = D20w;
+      EXPECT_TRUE( bfg.adjust_sd( 6.16, 900.0, ss, dd, tc + K0, vbar ) );
+      EXPECT_NEAR( ss / ( s20w / sd.s20w_correction ), 1.0, 1.0e-12 ) << "T " << tc;
+      EXPECT_NEAR( dd / ( D20w / sd.D20w_correction ), 1.0, 1.0e-12 ) << "T " << tc;
+   }
+
+   // The table and its interpolation
+   US_SimulationParameters sp;
+   US_DataIO::RawData      raw;
+   makeRun( MENISCUS, 1500.0, sp, raw );
+   bfg.calculate_gradient( sp, &raw );
+   ref_bfg.calculate_gradient( sp, &raw );
+
+   const double xs[3]       = { 6.12, 6.25, 6.8 };
+   double       dens[3]     = { BASE_DENS, BASE_DENS, BASE_DENS };
+   double       visc[3]     = { BASE_VISC, BASE_VISC, BASE_VISC };
+   double       ref_dens[3] = { BASE_DENS, BASE_DENS, BASE_DENS };
+   double       ref_visc[3] = { BASE_VISC, BASE_VISC, BASE_VISC };
+   bfg.interpolateCCodiff( 3, xs, 600.0, 293.15, dens, visc );
+   ref_bfg.interpolateCCodiff( 3, xs, 600.0, 293.15, ref_dens, ref_visc );
+   for ( int ii = 0; ii < 3; ii++ )
+   {
+      EXPECT_NEAR( dens[ii], ref_dens[ii] + nacl_ddens, 1.0e-10 ) << "x " << xs[ii];
+      EXPECT_NEAR( visc[ii], ref_visc[ii] + nacl_dvisc, 1.0e-10 ) << "x " << xs[ii];
+   }
+
+   // Continuity: a slightly larger overlay concentration, just above the
+   //  threshold for an excess, changes the density only slightly
+   US_CosedComponent eps_up                    = nacl_up;
+   eps_up.conc                                 = 0.151;
+   QList<US_CosedComponent>          eps_comps = QList<US_CosedComponent>() << d2o << tris << nacl_lo << eps_up << h2o;
+   US_Math_BF::Band_Forming_Gradient eps_bfg( MENISCUS, BOTTOM, VOLUME, eps_comps, PATHLEN, ANGLE );
+   eps_bfg.get_eigenvalues();
+   double eq_dens, eq_visc, eq_conc, ep_dens, ep_visc, ep_conc;
+   EXPECT_TRUE( bfg.calc_dens_visc( 6.5, 600.0, 293.15, eq_dens, eq_visc, eq_conc ) );
+   EXPECT_TRUE( eps_bfg.calc_dens_visc( 6.5, 600.0, 293.15, ep_dens, ep_visc, ep_conc ) );
+   EXPECT_LE( fabs( ep_dens - eq_dens ), 5.0e-5 );
+}
+
+// A component with more in the lower solution than in the overlay is an
+//  inverted step: it diffuses up into the overlay
+TEST_F( TestUSMathBF, LowerDiffusingComponentModelsInvertedStepAndComplementarity )
+{
+   const US_CosedComponent d2o = components()[1];
+
+   US_CosedComponent       up_suc;
+   up_suc.name              = "Sucrose";
+   up_suc.conc              = 0.5;
+   up_suc.overlaying        = true;
+   up_suc.s_coeff           = 0.0;
+   up_suc.d_coeff           = 4.5e-6;
+   up_suc.vbar              = 0.61;
+   up_suc.dens_coeff[0]     = BASE_DENS;
+   up_suc.visc_coeff[0]     = BASE_VISC;
+   up_suc.dens_coeff[2]     = 0.13;
+   up_suc.visc_coeff[2]     = 0.25;
+   US_CosedComponent lo_suc = up_suc;
+   lo_suc.overlaying        = false;
+
+   QList<US_CosedComponent>          comps_up = QList<US_CosedComponent>() << d2o << up_suc;
+   QList<US_CosedComponent>          comps_lo = QList<US_CosedComponent>() << d2o << lo_suc;
+   US_Math_BF::Band_Forming_Gradient bfg_up( MENISCUS, BOTTOM, VOLUME, comps_up, PATHLEN, ANGLE );
+   US_Math_BF::Band_Forming_Gradient bfg_lo( MENISCUS, BOTTOM, VOLUME, comps_lo, PATHLEN, ANGLE );
+   bfg_up.get_eigenvalues();
+   bfg_lo.get_eigenvalues();
+
+   const double h   = sqrt( MENISCUS * MENISCUS + VOLUME * 360.0 / ( ANGLE * PATHLEN * M_PI ) ) - MENISCUS;
+   const double vt  = M_PI * PATHLEN * ANGLE / 360.0 * ( BOTTOM * BOTTOM - MENISCUS * MENISCUS );
+   const double vlo = M_PI * PATHLEN * ANGLE / 360.0 * ( BOTTOM * BOTTOM - sq( MENISCUS + h ) );
+
+   // The initial step
+   double       dens, visc, conc;
+   EXPECT_TRUE( bfg_lo.calc_dens_visc( MENISCUS + 0.5 * h, 0.5, 293.15, dens, visc, conc ) );
+   EXPECT_NEAR( conc, 0.0, 1.0e-12 );
+   EXPECT_NEAR( dens, BASE_DENS, 1.0e-12 );
+   EXPECT_TRUE( bfg_lo.calc_dens_visc( MENISCUS + 3.0 * h, 0.5, 293.15, dens, visc, conc ) );
+   EXPECT_NEAR( conc, 0.5, 1.0e-12 );
+   EXPECT_NEAR( dens, BASE_DENS + 0.13 * 0.5, 1.0e-12 );
+
+   // The same component above and below add up to a uniform solution.  Far
+   //  below the front c_lo is 0.5 to rounding, hence the margin at the top
+   for ( double tt : { 60.0, 600.0, 3000.0, 20000.0 } )
+   {
+      for ( double xx : { 6.12, 6.2, 6.5, 7.0 } )
+      {
+         double dens_up, visc_up, c_up, dens_lo, visc_lo, c_lo;
+         EXPECT_TRUE( bfg_up.calc_dens_visc( xx, tt, 293.15, dens_up, visc_up, c_up ) );
+         EXPECT_TRUE( bfg_lo.calc_dens_visc( xx, tt, 293.15, dens_lo, visc_lo, c_lo ) );
+         EXPECT_NEAR( c_up + c_lo, 0.5, 1.0e-6 ) << "t " << tt << " x " << xx;
+         EXPECT_GT( c_lo, 0.0 ) << "t " << tt << " x " << xx;
+         EXPECT_LT( c_lo, 0.5 + 1.0e-9 ) << "t " << tt << " x " << xx;
+      }
+   }
+
+   // The lower solution's amount of sucrose stays in the sector
+   const int    nn    = 4001;
+   const double dr    = ( BOTTOM - MENISCUS ) / ( nn - 1 );
+   const double theta = ANGLE * M_PI / 180.0;
+   double       mass  = 0.0;
+   for ( int ii = 0; ii < nn; ii++ )
+   {
+      const double rr = MENISCUS + ii * dr;
+      EXPECT_TRUE( bfg_lo.calc_dens_visc( rr, 600.0, 293.15, dens, visc, conc ) );
+      mass += ( ii == 0 || ii == nn - 1 ? 0.5 : 1.0 ) * conc * rr * dr;
+   }
+   mass *= theta * PATHLEN;
+   EXPECT_NEAR( mass / ( 0.5 * vlo ), 1.0, 2.0e-4 );
+
+   // The table equals the direct evaluation, and interpolation adds the gradient
+   US_SimulationParameters sp;
+   US_DataIO::RawData      raw;
+   makeRun( MENISCUS, 1500.0, sp, raw );
+   bfg_lo.calculate_gradient( sp, &raw );
+   ASSERT_GT( bfg_lo.dens_bfg_data.scanCount(), 10 );
+   double max_ddens = 0.0;
+   double max_dvisc = 0.0;
+   for ( int ss = 1; ss < bfg_lo.dens_bfg_data.scanCount(); ss += 7 )
+   {
+      const US_DataIO::Scan& dscan = bfg_lo.dens_bfg_data.scanData[ss];
+      for ( int ii = 0; ii < bfg_lo.dens_bfg_data.pointCount(); ii += 3 )
+      {
+         EXPECT_TRUE(
+            bfg_lo.calc_dens_visc( bfg_lo.dens_bfg_data.xvalues[ii], dscan.seconds, dscan.temperature, dens, visc, conc ) );
+         max_ddens = qMax( max_ddens, fabs( dscan.rvalues[ii] - dens ) );
+         max_dvisc = qMax( max_dvisc, fabs( bfg_lo.visc_bfg_data.scanData[ss].rvalues[ii] - visc ) );
+      }
+   }
+   EXPECT_LT( max_ddens, 1.0e-12 );
+   EXPECT_LT( max_dvisc, 1.0e-12 );
+
+   const double xs[3]       = { 6.12, 6.2, 6.5 };
+   double       itp_dens[3] = { BASE_DENS, BASE_DENS, BASE_DENS };
+   double       itp_visc[3] = { BASE_VISC, BASE_VISC, BASE_VISC };
+   bfg_lo.interpolateCCodiff( 3, xs, 600.0, 293.15, itp_dens, itp_visc );
+   for ( int ii = 0; ii < 3; ii++ )
+   {
+      EXPECT_TRUE( bfg_lo.calc_dens_visc( xs[ii], 600.0, 293.15, dens, visc, conc ) );
+      EXPECT_NEAR( itp_dens[ii], dens, 1.0e-4 ) << "x " << xs[ii];
+      EXPECT_NEAR( itp_visc[ii], visc, 1.0e-4 ) << "x " << xs[ii];
+   }
+   // 4.8 diffusion lengths below the front the sucrose is all there
+   EXPECT_GT( itp_dens[2] - BASE_DENS, 0.06 );
+   EXPECT_GT( itp_visc[2] - BASE_VISC, 0.12 );
+
+   // 0.5 M below, 0.1 M above, in either list order
+   US_CosedComponent up_part                 = up_suc;
+   up_part.conc                              = 0.1;
+   QList<US_CosedComponent>          comps_a = QList<US_CosedComponent>() << d2o << lo_suc << up_part;
+   QList<US_CosedComponent>          comps_b = QList<US_CosedComponent>() << d2o << up_part << lo_suc;
+   US_Math_BF::Band_Forming_Gradient bfg_a( MENISCUS, BOTTOM, VOLUME, comps_a, PATHLEN, ANGLE );
+   US_Math_BF::Band_Forming_Gradient bfg_b( MENISCUS, BOTTOM, VOLUME, comps_b, PATHLEN, ANGLE );
+   bfg_a.get_eigenvalues();
+   bfg_b.get_eigenvalues();
+
+   const double probe_x[3]  = { MENISCUS + 0.5 * h, MENISCUS + 3.0 * h, 6.8 };
+   const double probe_t[3]  = { 0.5, 0.5, 1.0e7 };
+   const double expected[3] = { 0.1, 0.5, 0.1 + 0.4 * vlo / vt };
+   const double tol[3]      = { 1.0e-12, 1.0e-12, 1.0e-5 };
+   for ( int ii = 0; ii < 3; ii++ )
+   {
+      double dens_a, visc_a, conc_a, dens_b, visc_b, conc_b;
+      EXPECT_TRUE( bfg_a.calc_dens_visc( probe_x[ii], probe_t[ii], 293.15, dens_a, visc_a, conc_a ) );
+      EXPECT_TRUE( bfg_b.calc_dens_visc( probe_x[ii], probe_t[ii], 293.15, dens_b, visc_b, conc_b ) );
+      EXPECT_NEAR( conc_a, expected[ii], tol[ii] ) << "probe " << ii;
+      EXPECT_NEAR( conc_b, expected[ii], tol[ii] ) << "probe " << ii;
+      EXPECT_NEAR( conc_a, conc_b, 1.0e-12 ) << "probe " << ii;
+      EXPECT_NEAR( dens_a, dens_b, 1.0e-12 ) << "probe " << ii;
+      EXPECT_NEAR( visc_a, visc_b, 1.0e-12 ) << "probe " << ii;
+   }
+}
+
+// An overlay without any lower-solution component has no base to average over
+TEST_F( TestUSMathBF, EmptyBaseComponentsDoesNotProduceNaN )
+{
+   QList<US_CosedComponent>          comps = QList<US_CosedComponent>() << components()[0];
+   US_Math_BF::Band_Forming_Gradient bfg( MENISCUS, BOTTOM, VOLUME, comps, PATHLEN, ANGLE );
+   EXPECT_TRUE( std::isfinite( bfg.base_density ) );
+   EXPECT_TRUE( std::isfinite( bfg.base_viscosity ) );
+
+   EXPECT_TRUE( bfg.get_eigenvalues() );
+   double dens = 0.0;
+   double visc = 0.0;
+   double conc = 0.0;
+   EXPECT_TRUE( bfg.calc_dens_visc( 6.15, 600.0, 293.15, dens, visc, conc ) );
+   EXPECT_TRUE( std::isfinite( dens ) );
+   EXPECT_TRUE( std::isfinite( visc ) );
+   EXPECT_TRUE( std::isfinite( conc ) );
+}
