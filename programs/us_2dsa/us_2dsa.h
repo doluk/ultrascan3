@@ -172,7 +172,6 @@ class US_2dsa : public US_AnalysisBase2
 
 
      private:
-        US_Math_BF::Band_Forming_Gradient* bfg; //!< BandFormingGradient to be used
         //! \brief true when the last save() saved nothing or could not write a
         //! model to the DB.
         bool                           save_failed;

@@ -1090,7 +1090,7 @@ DbgLv(1) << "2DSA:SV: cusGrid" << cusGrid << "desc" << model.description;
          if (dset.simparams.meshType == US_SimulationParameters::ASTFVM)
          {
             US_LammAstfvm* lamm = new US_LammAstfvm(model2, simparms);
-            lamm->set_buffer( dset.solution_rec.buffer, bfg, nullptr );
+            lamm->set_buffer( dset.solution_rec.buffer, nullptr, nullptr );
             lamm->calculate(sdata);
             delete lamm;
          }
