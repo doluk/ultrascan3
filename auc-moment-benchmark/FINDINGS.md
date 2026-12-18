@@ -9,7 +9,7 @@ evaluated. Every number here is reproducible from `analysis/`.
 |---|---|---|
 | **G0** | Weak-form and naive extraction agree on noise-free data | **PASS** |
 | **G1** | `sigma(t)` scaling determined and reproducible | **PASS** — and the proposal's formula is wrong |
-| **G2** | `N_eff >= 5` with realistic TI/RI noise | **FAIL as specified**; passes only under assumptions that are not met |
+| **G2** | `N_eff >= 5` with realistic TI/RI noise | **FAIL as specified**; passes with main's projected NNLS as a noise front-end (see update below) |
 | **G3** | Crossover separation above ~5% vs 2DSA | **FAIL** — no crossover at any separation tested (margin inflated; see the asymmetry note) |
 | **G4** | `BROAD`/`RA-fast` do not produce false clean rank gaps | **FAIL** — both produce confident false certificates |
 
@@ -19,6 +19,15 @@ achievable noise estimator, where SV needs an unbuildable oracle. G3 and G4
 still fail, and G4 fails worse. The project verdict is unchanged but the
 reason moves: the obstacle is no longer noisy moments, it is that clean
 moments still lose to a direct fit and still certify ranks that do not exist.
+
+**Update — main's centring projection** (see the section of that name below).
+Used as a *denoiser* — fit main's projected NNLS, keep only the TI/RI it
+recovers, subtract them, then take moments — it makes **G2 pass in both
+experiments and under both optics**, interference included: `N_eff = 12`
+(SV) and `14` (band), matching the unbuildable oracle. Used *directly* —
+centring the scans before taking moments — it does not help at all. The
+catch is that the working route needs the very model fit the moment method
+was meant to sidestep, and that fit already yields the `c(s)` that wins G3.
 
 **The spec says: stop at the first failure. That is G2, and G3 and G4 confirm
 it independently.** G3 is the one that settles the project: there is no
@@ -587,6 +596,147 @@ the samples people care about (G4)**. Those are properties of the inverse
 problem, not of the instrument, and no experimental redesign addresses them.
 
 If any part of this continues, band forming is the experiment to build it on.
+
+---
+
+# Main's centring projection (TI/RI noise)
+
+Evaluated against `origin/main` at the time of writing. Reproduce with
+`python3 analysis/centering.py 120`; raw numbers in
+`analysis/centering_results.json`.
+
+## What main changed
+
+`nnls_noise_t` in `utils/us_solve_sim.cpp` now subtracts the per-scan means
+(RI) and then the per-radius means (TI) from the data **and from every
+simulation column**, solves NNLS on that projected system, and recovers the
+noise afterwards as "data mean minus mean of the fitted simulations".
+
+Two things to be precise about:
+
+* **It is the same estimator as before, solved differently.** The previous
+  code built `small_a`, `small_b` from the same centred quantities —
+  `small_b[c] = sum (data - a_bar)(A_c - L_bar_c)` — i.e. the normal
+  equations of the same projected least-squares problem. Main now solves the
+  projected system directly, which avoids forming the Gram matrix and
+  squaring its condition number.
+* **Sequential per-scan-then-per-radius centring is exactly two-way double
+  centring** — the orthogonal projector onto the complement of the TI+RI
+  subspace. This branch's G3 comparator (`phaseE.double_center`) already
+  applied it to data and basis alike; the two agree to 4e-16. **G3 is
+  therefore already a test against main's method and does not change.**
+
+So the question for the moment method is whether the *idea* — project TI and
+RI out by centring — transfers. There are two ways it could, and they behave
+oppositely.
+
+## (A) Centring the scans directly: does not help
+
+Apply the projector to the scans, then extract moments. 120 realizations,
+`m_max = 14`, total relative error at `m = 0`:
+
+| model | SV, absorbance | SV, interference | band, absorbance | band, interference |
+|---|---|---|---|---|
+| F-S1 | 0.13 | 0.13 | 0.51 | 0.51 |
+| F-M2-10 | 0.15 | 0.15 | 0.57 | 0.57 |
+| F-M3 | 0.15 | 0.15 | 0.58 | 0.58 |
+
+`N_eff = -1` in every cell. The diagnostic is that absorbance and
+interference give **identical** errors: the projector removes the noise
+*perfectly*, and everything left is deterministic signal loss.
+
+The reason is structural. The projector is unbiased for NNLS only because it
+is applied to the model as well as the data, so the fitted amplitudes do not
+care that both lost their TI/RI-subspace component. A moment has no model to
+project alongside it: it is a fixed linear functional of the scan, and the
+TI/RI-subspace component of the *signal* — its time-mean at each radius and
+its mean over each scan — is exactly where much of `mu_0` lives. Centring
+discards it.
+
+In SV the per-scan (RI) half of the projector is a no-op for moments — the
+weak-form kernel already integrates to zero against any per-scan constant
+(D.1) — so (A) reduces to the time-mean subtraction measured in D.1, and is
+biased for the same reason. In band mode neither half is harmless, which is
+why band is worse (51–58% against 13–15%).
+
+## (B) Main's projected NNLS as a noise front-end: works
+
+Fit main's projected NNLS on an s-grid Lamm basis, **discard the amplitudes,
+keep only the TI and RI it recovers**, subtract those from the raw scans,
+then run the unchanged moment pipeline. The fit range extends to the moment
+windows' own 0.03 cm bottom margin (the comparator's 0.10 leaves late windows'
+outer tapers, out to r = 7.17, with no TI estimate at all).
+
+TI recovery, F-M2-10, interference optics:
+
+| | rms error of recovered TI | vs injected TI (0.249) |
+|---|---|---|
+| band-gated (band mode, previous best) | 0.017 | 14x |
+| **main's projection, SV and band** | **0.0008** | **300x** |
+
+0.0008 is the white-noise floor averaged over 100 scans (0.008/sqrt(100)):
+the recovery is noise-limited. Noise-free data recovers spurious noise of
+~1e-6, confirming the port.
+
+`N_eff` (total-error definition, 120 realizations):
+
+| model | SV interf. **before** | SV interf. **after** | SV oracle | band interf. **before** (band-gated) | band interf. **after** | band white-only |
+|---|---|---|---|---|---|---|
+| F-S1 | -1 | **12** | 12 | -1 | **14** | 14 |
+| F-M2-10 | -1 | **12** | 12 | -1 | **14** | 14 |
+| F-M3 | -1 | **11** | 12 | -1 | **14** | 14 |
+
+Absorbance optics gives the same `N_eff` in every case. Relative error at
+`m = 0` falls to 8.7e-4 (SV) and 1.2e-3 (band) — the white-noise-only values.
+
+**This makes G2 pass in both experiments and under both optics, with an
+achievable estimator.** It is the largest single change to G2 in this study:
+the unbuildable SV oracle is now buildable, and band mode no longer depends
+on favourable optics.
+
+### Robustness to the wrong basis
+
+The denoiser only has to reproduce the signal's time- and scan-means, not the
+right distribution, so the inverse-crime concern is much weaker here than for
+G3. Tested by building the basis at f/f0 = 1.50 against a truth of 1.25:
+
+| | SV, `N_eff` | SV, err at `m=0` | band, `N_eff` | band, err at `m=0` |
+|---|---|---|---|---|
+| matched f/f0 = 1.25 | 12 / 12 / 11 | 8.7e-4 | 14 / 14 / 14 | 1.2e-3 |
+| mismatched f/f0 = 1.50 | 12 / 12 / 11 | 8.7e-4 | 14 / 14 / 13 | **6.5e-3** |
+
+SV is unaffected. Band picks up a small (<1%) bias at `m = 0`. On clean data
+the mismatched basis produces spurious noise of:
+
+| | spurious TI rms | spurious RI rms |
+|---|---|---|
+| SV | 1.8e-5 | 2.4e-4 |
+| band | 1.4e-4 | 2.1e-4 |
+
+The spurious RI is the same size in both, but SV's weak form annihilates it
+and band's kernel does not; band also carries 8x more spurious TI; and band
+integrates ~23x less signal, so the same absolute error weighs more. All
+three compound. (The mismatched band run's *lower* error at `m = 8` is a
+coincidental partial cancellation against the pipeline's own deconvolution
+bias, not an improvement.)
+
+The data here still carry no physical model error, so this shows robustness
+to a wrong `D`, not to non-ideality or optical artefacts.
+
+## What it means for the project
+
+* **G2: now passes**, both experiments, both optics.
+* **G3: unchanged, and sharper.** The working route requires running the
+  NNLS/2DSA fit first. That is the model fit the moment method was proposed
+  to sidestep — and once it has been run, its amplitudes *are* the `c(s)`
+  that beats the moment route at every separation tested. The moment method
+  now depends on the method it is competing against.
+* **G4: unchanged.** The false rank certificates are a property of clean
+  moments; better denoising cannot remove them, and band-mode G4 already
+  showed that cleaner data makes the false gaps more confident, not less.
+
+**If any of this continues, use main's projected NNLS as the noise front-end.
+Do not centre the scans directly before taking moments.**
 
 ## Open items
 

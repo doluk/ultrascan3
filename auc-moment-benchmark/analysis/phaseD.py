@@ -17,7 +17,7 @@ from windowing import observable_window
 
 def monte_carlo(model, geom, m_max=10, n_mc=500, preset="interference",
                 seed=0, ti_mode="none", n_cells=6000, clean=None,
-                k_sigma=4.0):
+                k_sigma=4.0, denoiser=None):
     """
     n_mc independent noise realizations through the full pipeline.
 
@@ -52,6 +52,9 @@ def monte_carlo(model, geom, m_max=10, n_mc=500, preset="interference",
         elif ti_mode == "band-gated":
             import band as _band
             noisy = _band.denoise(noisy, geom, model)[0]
+        if denoiser is not None:
+            # any other preprocessing, e.g. analysis/centering.py
+            noisy = denoiser(noisy)
         reals[k] = estimate_moments(noisy, model, geom, m_max,
                                     ti_project=(ti_mode == "timemean"),
                                     windows=windows)

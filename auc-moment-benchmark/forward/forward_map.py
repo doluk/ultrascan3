@@ -48,7 +48,7 @@ def moments_of_measure(s, c, n_moments):
 
 
 def truth_moments(model, n_moments, geom=None):
-    """
+    r"""
     Ground-truth moment vector for a test-set model.
 
     In band mode the weight carried by a species is not its signal

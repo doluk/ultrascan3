@@ -1,4 +1,4 @@
-"""
+r"""
 Weak-form moment extraction in apparent-sedimentation (s*) space.
 
 Notation (all derivations in PHYSICS.md):
@@ -104,7 +104,7 @@ def _omega2(rpm):
 
 
 def moment_kernel(r, t, rpm, m, window, rm):
-    """
+    r"""
     Weight K_m(r,t) such that  mu_m^W(t) = \int a(r,t) K_m(r,t) dr.
 
     K_m = -d/dr[ W Phi_m ]
@@ -185,7 +185,7 @@ def extract_moments(scans, r, times, rpm, rm, window, m_max, ti_project=False):
 
 
 def extract_moments_naive(scans, r, times, rpm, rm, window, m_max):
-    """
+    r"""
     Reference implementation: differentiate the scan, then integrate.
 
     mu_m = \int W u^m (r/rm)^2 da/dr dr, with da/dr by central differences.

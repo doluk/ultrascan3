@@ -42,7 +42,8 @@ the answer to "is this solvable?" differs between them in an instructive way:
 |---|---|---|
 | measurements per instance | 13–18 | **45–63** |
 | `N_eff`, white noise only | 12 | **14** |
-| `N_eff`, realistic noise, achievable denoising | -1 | **14** (favourable optics) |
+| `N_eff`, realistic noise, model-free denoising | -1 | **14** (favourable optics) |
+| `N_eff`, realistic noise, denoised by a model fit (†) | **12** | **14** (either optics) |
 | best relative error at `m=0` | 7.8e-4, but only with an **unachievable** oracle | **2.5e-3, achievable** |
 | blur model | entirely approximated as one Gaussian | instrument part removed **exactly**, only diffusion approximated |
 
@@ -58,6 +59,13 @@ With the favourable of the two optical systems the band data reaches
 velocity data reaches that only with an oracle nobody can build. With the
 noisier detector neither works.
 
+(†) Using the solver's own projected least-squares fit purely to estimate the
+systematic noise, then discarding the fit. This makes both experiments usable
+under both detectors, but it needs exactly the model fit the moment route was
+meant to avoid; see FINDINGS.md, "Main's centring projection". The shipped
+`data/` and `data-band/` do not yet include this case — the numbers come from
+`analysis/centering.py`.
+
 **If you want one instance to look at first, take
 `data-band/F-M2-10__absorbance-band-gated/`.** It is the most favourable
 honest case in the package: 15 moments, two atoms, everything achievable.
@@ -72,8 +80,9 @@ entirely on the noise assumption, which is the point:
 | white noise only (the assumption the proposal makes) | 11–14 | 5–6 |
 | favourable instrument, velocity | 3–5 | 1–2 |
 | **favourable instrument, band forming, achievable denoising** | **14** | **6** |
-| noisier instrument, either experiment | **-1** | — |
+| noisier instrument, either experiment, model-free denoising | **-1** | — |
 | noisier instrument with an *oracle* denoiser, velocity | 12 | 5 |
+| either instrument, either experiment, denoised by a model fit (†) | 11–14 | 5–6 |
 
 `N_eff` is the largest `m` for which the total relative error
 `sqrt(Sigma_mm + bias_m^2)/|y_m|` stays below 10%; `R_max = floor((N_eff-1)/2)`.
@@ -130,7 +139,9 @@ would hide the finding. `truth.json` carries `run_mode` and, for band data,
 
 The honest summary: of the five go/no-go gates the physics side set itself,
 G0 and G1 pass. **G2 fails for the velocity experiment but passes for the
-band-forming one**; **G3 and G4 fail for both**.
+band-forming one** — and passes for both, under either detector, once a model
+fit is used to estimate the systematic noise (†). **G3 and G4 fail for both**,
+and the model-fit route makes G3 sharper, since that fit is the competitor.
 
 The most important one for a mathematician deciding whether to engage is
 **G3**: a conventional non-negative least-squares fit to the raw data
